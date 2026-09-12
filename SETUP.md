@@ -1,0 +1,162 @@
+# ROOKI — Fresh-Device Setup (keep everything off C:)
+
+This guide provisions the whole project on a **new Windows machine** so that every
+part (React/Vite UI, Electron desktop launcher, local voice/STT, agent bridge,
+scheduler/reminders) runs without touching C: except for unavoidable per-user
+caches. Read it top to bottom before starting. Every command is copy-paste.
+
+An `opencode` agent on the new device can execute this file end to end: open
+`SETUP.md`, run the `PROVISION` block, then verify with the `GATES` block and
+the final launch command. Repo root contains `AGENTS.md` that points agents at
+this file on first run.
+
+---
+
+## 1. What this project is (the wiring map)
+
+```
+src/                React 18 + Vite 6 SPA (BootScreen, main UI, voice, the
+                    scheduler/calendar/reminder dock, map panel, floater UI)
+electron/main.cjs   Desktop shell. With ROOKI_DEV=1 it ITSELF spawns and owns:
+                      · vite          → http://127.0.0.1:5173   (the UI)
+                      · agent bridge  → http://127.0.0.1:8766   (tools/agent/server.mjs,
+                                                                 whitelisted PowerShell)
+                      · STT server    → http://127.0.0.1:8765   (stt_server.py,
+                                                                 FastAPI + NVIDIA NeMo Parakeet,
+                                                                 model cached in tools/models)
+                    Also: tray icon, floating mini-mode window, IPC.
+stt_server.py       Voice input server (NeMo ASR). Model + venv live in tools/.
+tools/setup.ps1     Builds tools/venv + installs NeMo/Parakeet + model inside
+                    the project folder.
+start_services.cmd  One-click launcher → just starts Electron; Electron wires
+                    everything (no duplicate service spawns).
+```
+
+Port contract (do not change): `5173` UI, `8765` STT, `8766` agent.
+
+---
+
+## 2. Prerequisites on the new device
+
+| Tool | Version | Why |
+|---|---|---|
+| Windows 10/11 | — | Electron + PowerShell bridges |
+| Git | any recent | clone |
+| Node.js | **20.x LTS or 22 LTS** (`node -v`) | Vite 6, Electron 28, Playwright |
+| Python **3.11 or 3.12** (`python --version`) | — | NeMo Parakeet (torch wheels). Do **not** use 3.13 for the venv. |
+
+Free disk ~ **9 GB** (npm + Electron + torch/NeMo ~1.5 GB + Parakeet model ~2.4 GB +
+Playwright Chromium). First run downloads all of it; everything it installs lands
+in the project folder (see Env 1.1) — **not** C:\.
+
+> If `python` isn't on PATH but `py` works: `py -3.12` is the equivalent for the
+> provisioning step below.
+
+---
+
+## 3. PROVISION — do this once, in order
+
+Pick a home folder on a non-C drive, e.g. `D:\rooki` or `E:\dev\rooki`. Replace
+paths below with your choice.
+
+### 3.0 Point the tool caches into the project folder (off C:)
+```powershell
+# Run these in the SAME PowerShell window you will use for the rest of the setup.
+$env:ELECTRON_CACHE            = "$env:USERPROFILE\Downloads\rooki-electron-cache" # any non-C folder
+# Playwright browsers install INTO the project folder instead of C:\Users\... :
+$env:PLAYWRIGHT_BROWSERS_PATH  = "0"
+```
+- `ELECTRON_CACHE` → where the Electron binary is cached by `npm install`.
+- `PLAYWRIGHT_BROWSERS_PATH=0` → browsers go to `node_modules/playwright-core/.local-browsers`
+  (they are only needed for the agent's browser tooling; the desktop UI itself does not need them).
+- Optional, if you want even npm's cache off C::
+  `npm config set cache "$env:USERPROFILE\Downloads\rooki-npm-cache"`
+
+### 3.1 Clone into the project folder (no admin needed)
+```powershell
+cd /d D:
+git clone https://github.com/MIRUN2303/Rooki.git rooki
+cd rooki
+```
+
+### 3.2 Node dependencies (project folder)
+```powershell
+npm install
+npx playwright install chromium    # agent browser tool (downloads into the project folder)
+```
+
+### 3.3 Voice / STT stack — venv + NVIDIA NeMo + Parakeet model (in tools/)
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\setup.ps1
+```
+This creates `tools\venv`, installs `nemo_toolkit[asr] fastapi uvicorn kokoro soundfile`,
+and downloads the Parakeet model into `tools\models`. ~10 minutes, big downloads.
+Idempotent: safe to re-run.
+
+### 3.4 Sanity check the wiring
+```powershell
+npx tsc --noEmit        # must print nothing
+npm run selfcheck       # must end with "selfcheck OK"
+```
+
+---
+
+## 4. GATES — verify services before first launch
+
+```powershell
+# 1) Start everything (minimized windows) from the project folder:
+start_services.cmd
+# 2) Wait ~30-45s (Electron boots vite, begins warming STT in the background).
+#    The UI should appear; the boot screen shows "stt warming · continues
+#    in background", then resolves to green once NeMo is loaded.
+# 3) Service checks:
+Get-NetTCPConnection -LocalPort 5173 | Select-Object -First 1 State   # Listen
+Get-NetTCPConnection -LocalPort 8766 | Select-Object -First 1 State   # Listen (agent)
+Get-NetTCPConnection -LocalPort 8765 | Select-Object -First 1 State   # Listen (STT)
+Invoke-WebRequest http://127.0.0.1:8765/health -UseBasicParsing | Select-Object StatusCode  # 200
+```
+
+If STT shows *degraded* forever: the venv/model step (3.3) didn't finish — run it
+again and restart. The app runs fine without voice; voice just won't be available.
+
+---
+
+## 5. Run modes
+
+| What you want | Command | Notes |
+|---|---|---|
+| Desktop app with everything wired | `start_services.cmd` | Double-click from anywhere; Electron owns all services |
+| Console with live logs of all 4 processes | `npm run dev:desktop` | decor: VITE / STT / AGENT / ELECTRON |
+| Just the UI in a browser (STT only) | `npm run dev` | open http://127.0.0.1:5173 |
+| Voice backend alone | `npm run dev:stt` | needs the venv from 3.3 |
+
+Quit the desktop app via tray → Quit (or close the window); Electron kills its
+child services on exit.
+
+---
+
+## 6. Handoff notes for opencode on this device
+
+- First run: read `AGENTS.md`, then follow this `SETUP.md` PROVISION → GATES → launch.
+- The repo is `"type": "module"` — throwaway scripts must be `.cjs` (or valid ESM).
+- Never "re-create" the services in scripts or launch strings: `electron/main.cjs`
+  is the single owner of process wiring when `ROOKI_DEV=1`. `start_services.cmd`
+  intentionally contains no service spawns anymore (this fixed a duplicate-spawn
+  race from the old hardcoded launcher).
+- The calendar container is width-locked to the right dock
+  `clamp(300px, 24vw, 380px)`; the interior CSS uses `repeat(7, minmax(0,1fr))`
+  grids and `.scheduler-panel { display:flex; flex-direction:column }` — that
+  column is load-bearing (base `.panel-shell` sets no direction; dropping it
+  recreates the "calendar glitch", see commit `cc93ace`).
+
+---
+
+## 7. Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| Electron window stays dark / blank, relaunches | Vite was still starting; it retries every 700 ms. Give it 30s. |
+| "stt warming" never resolves | Re-run `tools\setup.ps1`; confirm `tools\venv\Scripts\python.exe` exists. |
+| Port 8765/8766 already listening | A stale run owns it; STT self-reuses :8765. Kill the extra node/python and relaunch. |
+| `python` not recognized in setup.ps1 | Install Python 3.12 and re-open the terminal; or run `py -3.12` equivalents manually. |
+| Voice hears nothing | Check microphone permission in Windows + that :8765 answers (Section 4). |
