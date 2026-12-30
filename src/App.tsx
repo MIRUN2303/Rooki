@@ -1627,7 +1627,7 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
       return {
         run: async () => {
           const r = await executeTool(toolByName(fileCmd.tool) as ToolDef, fileCmd.args, deps());
-          quickReply(r.summary || r.error || (r.ok ? "Done." : "I couldn't read that."));
+          quickReply(r.summary || r.error || (r.ok ? "Done." : "I couldn't do that."));
         },
       };
     }

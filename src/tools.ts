@@ -143,6 +143,12 @@ const os = (name: string, desc: string, permission: "auto" | "confirm" = "auto")
         ? `found ${hits.length}: ${hits.slice(0, 20).map((h) => h.path || "").join(" | ")}`
         : `no files or folders matching "${d.query ?? ""}"${d.scoped ? ` under ${(Array.isArray(d.roots) ? d.roots : []).join(", ")}` : ""}`;
     }
+    if (name === "files.mkdir") return `${d.action === "exists" ? "folder already exists" : "created folder"}: ${d.path}`;
+    if (name === "files.write") return `${d.action === "appended" ? "appended to" : "wrote"} ${d.path} (${d.bytes ?? d.size ?? 0} bytes)`;
+    if (name === "files.move") return `moved ${d.from} to ${d.to}`;
+    if (name === "files.copy") return `copied ${d.from} to ${d.to}`;
+    if (name === "files.delete") return `deleted ${d.path}${d.recycled ? " (Recycle Bin)" : ""}`;
+    if (name === "files.open") return `opened ${d.path}`;
     if (name === "files.read") {
       const content = String(d.content ?? "");
       return `file ${d.path}${d.truncated ? " (truncated)" : ""} [${d.encoding ?? "text"}]:\n${content.slice(0, 2600)}`;
@@ -399,7 +405,12 @@ const TOOLS: ToolDef[] = [
   os("files.search", "find files or folders by name anywhere; args {query, path?} - path scopes search to a folder, omit to search connected drives"),
   os("files.recent", "list recently modified files (days back); args {days, path?}"),
   os("files.read", "read any text file or folder on the system; args {path: 'C:\\\\path\\\\file.txt' or folder} - code, config, logs, documents"),
-  os("files.open", "open a file with its default app; args {path}"),
+  os("files.open", "open any file or folder with its default app/Explorer; args {path}"),
+  os("files.mkdir", "create a folder anywhere; args {path}"),
+  os("files.write", "create or overwrite a text file; args {path, content, append?}"),
+  os("files.move", "move or rename a file or folder; args {path, destination} (destination can be a new name or full path)"),
+  os("files.copy", "copy a file or folder; args {path, destination}"),
+  os("files.delete", "delete a file or folder to the Recycle Bin; args {path}", "confirm"),
   os("cursor.get", "where the mouse cursor is on screen and screen size"),
   os("cursor.move", "move mouse cursor: args {x?,y?} or {position: top-left|top-center|top-right|middle-left|center|middle-right|bottom-left|bottom-center|bottom-right} or {dx?,dy?}"),
   os("cursor.click", "click mouse cursor: args {x?,y?} or {name: visible control/button text}, {button: left|right, clicks: 1|2}"),

@@ -135,6 +135,7 @@ function Get-UiElements([int]$max = 240) {
     }
   } catch { }
   $visited = 0
+  $isFgRoot = ($fgHandle -ne [IntPtr]::Zero)
   foreach ($start in $roots) {
     if ($out.Count -ge $max) { break }
     $queue = New-Object System.Collections.Queue
@@ -154,7 +155,7 @@ function Get-UiElements([int]$max = 240) {
             if ($cx -ge 0 -and $cy -ge 0 -and $cx -lt $sw -and $cy -lt $sh) {
               $key = "$name|$type|$([int]$r.X)|$([int]$r.Y)|$([int]$r.Width)|$([int]$r.Height)"
               if ($seen.Add($key)) {
-                [void]$out.Add([ordered]@{ name = $name; type = $type; x = $cx; y = $cy; w = [int]$r.Width; h = [int]$r.Height })
+                [void]$out.Add([ordered]@{ name = $name; type = $type; x = $cx; y = $cy; w = [int]$r.Width; h = [int]$r.Height; fg = $isFgRoot })
               }
             }
           }
@@ -163,13 +164,14 @@ function Get-UiElements([int]$max = 240) {
         while ($c) { $queue.Enqueue($c); $c = $walker.GetNextSibling($c) }
       } catch { }
     }
+    $isFgRoot = $false
   }
   return $out
 }
 function Find-UiElement([string]$query) {
   $q0 = ($query.ToLower() -replace '[^\p{L}\p{N}]+', ' ').Trim()
   if (-not $q0) { return $null }
-  $filler = @('option', 'options', 'choice', 'choices', 'button', 'buttons', 'link', 'tab', 'item', 'menu', 'field', 'the', 'a', 'an', 'on', 'my', 'screen', 'please', 'click', 'select', 'choose', 'pick', 'press', 'this', 'that')
+  $filler = @('button', 'buttons', 'link', 'links', 'tab', 'item', 'menu', 'field', 'the', 'a', 'an', 'on', 'my', 'screen', 'please', 'click', 'select', 'choose', 'pick', 'press', 'this', 'that')
   $q = (@($q0 -split '\s+' | Where-Object { $_ -and $filler -notcontains $_ }) -join ' ').Trim()
   if (-not $q) { $q = $q0 }
   $qt = @($q -split '\s+' | Where-Object { $_.Length -gt 0 })
@@ -179,19 +181,28 @@ function Find-UiElement([string]$query) {
   foreach ($e in $els) {
     $n = ($e.name.ToLower() -replace '[^\p{L}\p{N}]+', ' ').Trim()
     if (-not $n) { continue }
+    $nt = @($n -split '\s+' | Where-Object { $_.Length -gt 0 })
+    $allWords = (@($qt | Where-Object { $nt -notcontains $_ }).Count -eq 0)
     $score = 0
-    if ($n -eq $q) { $score = 120 }
-    elseif ($n.StartsWith($q)) { $score = 95 }
+    if ($n -eq $q) { $score = 130 }
+    elseif ($n.StartsWith($q)) { $score = 100 }
+    elseif ($allWords) { $score = 90 }
     elseif ($n.Contains($q)) { $score = 75 }
     elseif ($q.Contains($n) -and $n.Length -ge 2) { $score = 55 }
     else {
-      $nt = @($n -split '\s+' | Where-Object { $_.Length -gt 0 })
       $hits = @($qt | Where-Object { $nt -contains $_ }).Count
       if ($hits -gt 0) { $score = 25 + [int](45 * $hits / [Math]::Max($qt.Count, 1)) }
     }
     if ($score -gt 0) {
       if ($interactive -contains "$($e.type)") { $score += 25 }
       if ($n -eq $q) { $score += 15 }
+      if ($qt.Count -eq 1 -and $nt -contains $q) { $score += 20 }
+      $w = [int]$e.w; $h = [int]$e.h
+      if ($w -gt 0 -and $h -gt 0) {
+        if ($w -le 420 -and $h -le 140) { $score += 15 }
+        elseif ($w -ge 650 -or $h -ge 260) { $score -= 30 }
+      }
+      if ($e.fg -eq $true) { $score += 35 }
       if ($score -gt $bestScore) { $bestScore = $score; $best = $e }
     }
   }
@@ -257,6 +268,34 @@ function Resolve-FullPath($p) {
   $s = [Environment]::ExpandEnvironmentVariables($s)
   if ($s -match '^[A-Za-z]:$') { $s = $s + '\' }
   try { return [IO.Path]::GetFullPath($s) } catch { return $null }
+}
+function Resolve-TargetPath($src, $destRaw) {
+  $s = "$destRaw".Trim().Trim('"').Trim("'")
+  if (-not $s) { return $null }
+  if ($s -notmatch '[\\/]' -and $s -notmatch '^[A-Za-z]:') {
+    try { return [IO.Path]::GetFullPath((Join-Path (Split-Path -Parent $src) $s)) } catch { return $null }
+  }
+  return Resolve-FullPath $s
+}
+function Expand-Destination($src, $dst) {
+  if (Test-Path -LiteralPath $dst -PathType Container) { return (Join-Path $dst (Split-Path -Leaf $src)) }
+  return $dst
+}
+function Test-SafeDeletePath($p) {
+  try {
+    $full = [IO.Path]::GetFullPath($p).TrimEnd('\')
+    $root = [IO.Path]::GetPathRoot($full).TrimEnd('\')
+    if ($full -ieq $root) { return $false }
+    $blocked = @($env:WINDIR, $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramData, $env:USERPROFILE, (Join-Path $env:USERPROFILE 'AppData'))
+    foreach ($b in $blocked) {
+      if (-not $b) { continue }
+      try {
+        $bf = [IO.Path]::GetFullPath($b).TrimEnd('\')
+        if ($full -ieq $bf) { return $false }
+      } catch { }
+    }
+    return $true
+  } catch { return $false }
 }
 function Search-Files($roots, $pattern, $max = 25, $maxDepth = 5, $excludeNames = $null, [int]$budgetMs = 9000) {
   $results = New-Object System.Collections.ArrayList
@@ -696,12 +735,100 @@ switch ($tool) {
     $out = [ordered]@{ path = $p; content = "$($info.content)"; size = $info.size; truncated = [bool]$info.truncated; encoding = $info.encoding }
     Out-J ([ordered]@{ ok = $true; data = $out })
   }
+  "files.mkdir" {
+    $p = Resolve-FullPath (Arg-Value $args_ @('path', 'folder', 'dir', 'directory', 'name'))
+    if (-not $p) { Fail "needs a folder path" $false }
+    if (Test-Path -LiteralPath $p -PathType Leaf) { Fail "'$p' is a file, not a folder" $false }
+    $existed = Test-Path -LiteralPath $p -PathType Container
+    try {
+      [void][IO.Directory]::CreateDirectory($p)
+      $item = Get-Item -LiteralPath $p -Force -ErrorAction Stop
+    } catch { Fail "could not create folder '$p': $($_.Exception.Message)" $false }
+    Out-J ([ordered]@{ ok = $true; data = [ordered]@{ action = $(if ($existed) { "exists" } else { "created" }); path = $p; kind = "folder"; modified = $item.LastWriteTime.ToString("yyyy-MM-dd HH:mm") }; verified = $true })
+  }
+  "files.write" {
+    $p = Resolve-FullPath (Arg-Value $args_ @('path', 'file', 'filename', 'target'))
+    if (-not $p) { Fail "needs a file path" $false }
+    if (Test-Path -LiteralPath $p -PathType Container) { Fail "'$p' is a folder, not a file" $false }
+    $content = $null
+    foreach ($k in @('content', 'text', 'body', 'data')) {
+      $prop = $args_.PSObject.Properties[$k]
+      if ($null -ne $prop -and $null -ne $prop.Value) { $content = "$($prop.Value)"; break }
+    }
+    if ($null -eq $content) { Fail "write needs content" $false }
+    $append = $false
+    foreach ($k in @('append', 'mode')) {
+      $v = "$($args_.$k)".Trim().ToLower()
+      if ($v -eq 'true' -or $v -eq 'append' -or $v -eq 'a') { $append = $true }
+    }
+    try {
+      $parent = Split-Path -Parent $p
+      if ($parent -and -not (Test-Path -LiteralPath $parent -PathType Container)) { [void][IO.Directory]::CreateDirectory($parent) }
+      $enc = New-Object System.Text.UTF8Encoding($false)
+      if ($append) { [IO.File]::AppendAllText($p, $content, $enc) } else { [IO.File]::WriteAllText($p, $content, $enc) }
+      $fi = Get-Item -LiteralPath $p -Force -ErrorAction Stop
+    } catch { Fail "could not write '$p': $($_.Exception.Message)" $false }
+    Out-J ([ordered]@{ ok = $true; data = [ordered]@{ action = $(if ($append) { "appended" } else { "wrote" }); path = $p; bytes = $fi.Length; size = $fi.Length }; verified = $true })
+  }
+  "files.move" {
+    $src = Resolve-FullPath (Arg-Value $args_ @('path', 'from', 'source', 'file', 'folder'))
+    $rawDest = Arg-Value $args_ @('destination', 'dest', 'to', 'newPath', 'newpath', 'newName', 'newname', 'target')
+    if (-not $src) { Fail "needs a source path" $false }
+    $dst = Resolve-TargetPath $src $rawDest
+    if (-not $dst) { Fail "needs a destination path or new name" $false }
+    if (-not (Test-Path -LiteralPath $src)) { Fail "path not found: $src" $false }
+    $dst = Expand-Destination $src $dst
+    if ($dst.TrimEnd('\') -ieq $src.TrimEnd('\')) { Fail "source and destination are the same" $false }
+    if (Test-Path -LiteralPath $dst) { Fail "destination already exists: $dst" $false }
+    $isDir = Test-Path -LiteralPath $src -PathType Container
+    if ($isDir -and $dst.StartsWith($src.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { Fail "cannot move a folder into itself" $false }
+    try {
+      $parent = Split-Path -Parent $dst
+      if ($parent -and -not (Test-Path -LiteralPath $parent -PathType Container)) { [void][IO.Directory]::CreateDirectory($parent) }
+      Move-Item -LiteralPath $src -Destination $dst -ErrorAction Stop
+    } catch { Fail "could not move '$src': $($_.Exception.Message)" $false }
+    Out-J ([ordered]@{ ok = $true; data = [ordered]@{ action = "moved"; from = $src; to = $dst; kind = $(if ($isDir) { "folder" } else { "file" }) }; verified = $true })
+  }
+  "files.copy" {
+    $src = Resolve-FullPath (Arg-Value $args_ @('path', 'from', 'source', 'file', 'folder'))
+    $rawDest = Arg-Value $args_ @('destination', 'dest', 'to', 'newPath', 'newpath', 'target')
+    if (-not $src) { Fail "needs a source path" $false }
+    $dst = Resolve-TargetPath $src $rawDest
+    if (-not $dst) { Fail "needs a destination path" $false }
+    if (-not (Test-Path -LiteralPath $src)) { Fail "path not found: $src" $false }
+    $dst = Expand-Destination $src $dst
+    if ($dst.TrimEnd('\') -ieq $src.TrimEnd('\')) { Fail "source and destination are the same" $false }
+    if (Test-Path -LiteralPath $dst) { Fail "destination already exists: $dst" $false }
+    $isDir = Test-Path -LiteralPath $src -PathType Container
+    if ($isDir -and $dst.StartsWith($src.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { Fail "cannot copy a folder into itself" $false }
+    try {
+      $parent = Split-Path -Parent $dst
+      if ($parent -and -not (Test-Path -LiteralPath $parent -PathType Container)) { [void][IO.Directory]::CreateDirectory($parent) }
+      if ($isDir) { Copy-Item -LiteralPath $src -Destination $dst -Recurse -ErrorAction Stop }
+      else { Copy-Item -LiteralPath $src -Destination $dst -ErrorAction Stop }
+    } catch { Fail "could not copy '$src': $($_.Exception.Message)" $false }
+    Out-J ([ordered]@{ ok = $true; data = [ordered]@{ action = "copied"; from = $src; to = $dst; kind = $(if ($isDir) { "folder" } else { "file" }) }; verified = $true })
+  }
+  "files.delete" {
+    $p = Resolve-FullPath (Arg-Value $args_ @('path', 'file', 'folder', 'target'))
+    if (-not $p) { Fail "needs a file or folder path" $false }
+    if (-not (Test-Path -LiteralPath $p)) { Fail "path not found: $p" $false }
+    if (-not (Test-SafeDeletePath $p)) { Fail "refusing to delete protected location: $p" $false }
+    $isDir = Test-Path -LiteralPath $p -PathType Container
+    try {
+      Add-Type -AssemblyName Microsoft.VisualBasic -ErrorAction SilentlyContinue
+      if ($isDir) { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($p, [Microsoft.VisualBasic.FileIO.UIOption]::OnlyErrorDialogs, [Microsoft.VisualBasic.FileIO.RecycleOption]::SendToRecycleBin) }
+      else { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p, [Microsoft.VisualBasic.FileIO.UIOption]::OnlyErrorDialogs, [Microsoft.VisualBasic.FileIO.RecycleOption]::SendToRecycleBin) }
+    } catch { Fail "could not delete '$p': $($_.Exception.Message)" $false }
+    if (Test-Path -LiteralPath $p) { Fail "delete did not remove '$p'" $false }
+    Out-J ([ordered]@{ ok = $true; data = [ordered]@{ action = "deleted"; path = $p; kind = $(if ($isDir) { "folder" } else { "file" }); recycled = $true }; verified = $true })
+  }
   "files.open" {
-    $p = "$($args_.path)"
-    if (-not (Test-SafePath $p)) { Fail "path outside allowed areas" $false }
-    if (-not (Test-Path $p)) { Fail "path not found: $p" $false }
-    Start-Process $p
-    Out-J ([ordered]@{ ok = $true; data = [ordered]@{ action = "opened"; path = $p } })
+    $p = Resolve-FullPath (Arg-Value $args_ @('path', 'file', 'folder', 'target'))
+    if (-not $p) { Fail "needs a file or folder path" $false }
+    if (-not (Test-Path -LiteralPath $p)) { Fail "path not found: $p" $false }
+    try { Start-Process -FilePath $p -ErrorAction Stop } catch { Fail "could not open '$p': $($_.Exception.Message)" $false }
+    Out-J ([ordered]@{ ok = $true; data = [ordered]@{ action = "opened"; path = $p }; verified = $true })
   }
   "media.play_pause" {
     [Native]::keybd_event(0xB3, 0, 0, [UIntPtr]::Zero)

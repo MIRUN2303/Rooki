@@ -796,6 +796,11 @@ stop game -> "parameters":{"action":"end"}; switch game -> {"action":"switch","t
 "list files in D:\\projects" -> "tool":"files.list","parameters":{"path":"D:\\projects"}
 "read file C:\\Users\\me\\notes.txt" -> "tool":"files.read","parameters":{"path":"C:\\Users\\me\\notes.txt"}
 "what drives are on my system" -> "tool":"files.drives","parameters":{}
+"create folder D:\\projects\\notes" -> "tool":"files.mkdir","parameters":{"path":"D:\\projects\\notes"}
+"write hello to D:\\projects\\note.txt" -> "tool":"files.write","parameters":{"path":"D:\\projects\\note.txt","content":"hello"}
+"rename D:\\projects\\a.txt to b.txt" -> "tool":"files.move","parameters":{"path":"D:\\projects\\a.txt","destination":"b.txt"}
+"copy D:\\projects\\a.txt to D:\\backup" -> "tool":"files.copy","parameters":{"path":"D:\\projects\\a.txt","destination":"D:\\backup"}
+"delete file D:\\projects\\old.txt" -> "tool":"files.delete","parameters":{"path":"D:\\projects\\old.txt"}"
 "what's the capital of France? is it England?" -> "response":"No, England isn't the capital - Paris is the capital of France."
 
 RULES:
@@ -804,7 +809,7 @@ RULES:
 - Reminders: ANY reminder/scheduling request -> scheduler.create NOW. Never ask for a name or confirmation when a time or duration is given; use title "Reminder" if none is stated. New requests ("and ...", "also ...", "another ...") always call scheduler.create — never scheduler.update. Only an explicit move/cancel/snooze of an existing reminder uses scheduler.update/cancel/snooze. Use 24-hour hours: 5pm -> 17, 6pm -> 18, 12am -> 0. Triggers: {kind:"once",inMinutes:N} | {kind:"once",dayOffset:0|1,hour,minute} | {kind:"once",weekday:0-6,hour,minute} | {kind:"weekly",hour,minute,weekdays:[..]} | {kind:"daily",hour,minute}. Never compute epoch ms yourself. Questions about an existing reminder ("when...", "what time...") -> tool scheduler.list; never invent a time. If context says Scheduled: none, no reminder is set.
 - Screen & cursor: you CAN see the screen and control the mouse cursor. "what's on screen"/"look at the screen"/"what options are shown" -> screen.look {} (a screenshot is attached for you to read, plus visible controls). Move/click/scroll/drag the cursor with cursor.move/cursor.click/cursor.scroll/cursor.drag; cursor.get reads its position. Click or select a visible control/option/answer by its label with cursor.click {name:"..."} (e.g. "click Send" -> name:"Send"; "select option B" -> name:"B"). Never say you cannot see the screen or control the mouse or select an option.
 - Apps: you CAN control desktop apps: open/launch -> app.open {name}; close -> app.close {name}; switch/focus -> app.focus {name}; list open apps -> app.list {}. Use app tools for app names (notepad, chrome, spotify), not ui.control (which controls ROOKI's own panels).
-- Files: you CAN read any folder or text file on this computer. List folder -> files.list {path}; read file/folder -> files.read {path}; find by name -> files.search {query, path?}; drives/disks -> files.drives {}. Use the exact path the user gave (e.g. C:\\Users\\name\\file.txt); never say you cannot read files or folders.
+- Files: you CAN fully control files and folders on this computer: list -> files.list {path}; read -> files.read {path}; find -> files.search {query, path?}; drives -> files.drives {}; create folder -> files.mkdir {path}; write/save file -> files.write {path, content, append?}; move/rename -> files.move {path, destination}; copy -> files.copy {path, destination}; delete (Recycle Bin) -> files.delete {path}; open in Explorer/default app -> files.open {path}. Use exact paths the user gave; never say you cannot read or control files or folders.
 - Interface: you CAN control tabs and panels. Requests to show/open/switch/close tabs or panels (research, images, calendar, map, settings, chart, media) -> ui.control {action:"show"|"close",target:"research"|"images"|"calendar"|"map"|"settings"|"chart"|"media"|"all"}. Requests for pictures/images ("show images of X", "show images for this result") -> images.search {query?} (omit query for the last result). Never say you cannot switch tabs or control the screen.
 - Time, date, weather, live facts ALWAYS come from tools (system.time, weather.get, web.search) - never invent them.
 - Remember: set shouldRemember true only for durable preferences/facts/projects the user states; never for names or temporary state; never announce it. Never remember passwords, API keys, card/bank numbers or other secrets.
@@ -965,6 +970,12 @@ const resolveTool = (raw: string | null): string | null => {
   if (/^(?:file|files|folder|fs)\.(?:list|ls|dir|browse|contents)$/.test(s) || /^(?:list|ls)\.files?$/.test(s)) return "files.list";
   if (/^(?:file|files)\.(?:search|find|locate)$/.test(s) || /^(?:find|search)\.files?$/.test(s)) return "files.search";
   if (/^(?:file|files|disk|drive)\.(?:drives|disks|list_drives)$/.test(s)) return "files.drives";
+  if (/^(?:file|files|folder|dir|directory)\.(?:mkdir|create|create_folder|new_folder)$/.test(s) || /^(?:create|make)\.(?:folder|directory|dir)$/.test(s)) return "files.mkdir";
+  if (/^(?:file|files|fs)\.(?:write|save|create_file|append)$/.test(s) || /^(?:write|save)\.file$/.test(s)) return "files.write";
+  if (/^(?:file|files|fs|folder|dir)\.(?:move|rename|rename_file|move_file)$/.test(s) || /^(?:move|rename)\.(?:file|folder)$/.test(s)) return "files.move";
+  if (/^(?:file|files|fs|folder|dir)\.(?:copy|duplicate|copy_file)$/.test(s) || /^copy\.(?:file|folder)$/.test(s)) return "files.copy";
+  if (/^(?:file|files|fs|folder|dir)\.(?:delete|remove|trash|delete_file|remove_file)$/.test(s) || /^(?:delete|remove)\.(?:file|folder)$/.test(s)) return "files.delete";
+  if (/^(?:file|files|folder|fs)\.(?:open|open_file|launch)$/.test(s) || /^open\.(?:file|folder)$/.test(s)) return "files.open";
   if (/^app\.(?:start|launch|run|execute)$/.test(s) || /^(?:launch|start|run)\.(?:app|application|program)$/.test(s)) return "app.open";
   if (/^app\.(?:quit|kill|terminate|stop)$/.test(s)) return "app.close";
   if (/^app\.(?:switch|activate)$/.test(s)) return "app.focus";
@@ -1315,7 +1326,16 @@ function updateWorkingFromTool(tool: string, args: Record<string, unknown>, res:
       working.lastTaskTitle = undefined;
       break;
     case "files.read":
+    case "files.write":
+    case "files.mkdir":
       working.lastFile = (args.path ?? "").toString();
+      break;
+    case "files.move":
+    case "files.copy":
+      working.lastFile = String(args.destination ?? args.path ?? "");
+      break;
+    case "files.delete":
+      working.lastFile = undefined;
       break;
     case "memory.remember":
       working.lastAction = "remember";

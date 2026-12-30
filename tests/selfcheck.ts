@@ -315,7 +315,20 @@ assert(apps.parseAppPhrase("open https://example.com") === null, "url is not tre
 assert(apps.parseAppPhrase("show research on climate") === null, "research phrase not hijacked");
 
 /* ---- system file/folder command parsing + tools ---- */
-for (const t of ["files.drives", "files.desktop", "files.list", "files.search", "files.recent", "files.read"]) {
+for (const t of [
+  "files.drives",
+  "files.desktop",
+  "files.list",
+  "files.search",
+  "files.recent",
+  "files.read",
+  "files.open",
+  "files.mkdir",
+  "files.write",
+  "files.move",
+  "files.copy",
+  "files.delete",
+]) {
   assert(!!tl.toolByName(t), `file tool registered: ${t}`);
 }
 assert(fileCmd.parseFilePhrase("what drives are on my system")?.tool === "files.drives", "drives phrase");
@@ -325,6 +338,17 @@ assert(fileCmd.parseFilePhrase("read file C:\\Windows\\win.ini")?.tool === "file
 assert(fileCmd.parseFilePhrase("find files named report.pdf in D:\\docs")?.tool === "files.search", "find file phrase");
 assert(fileCmd.parseFilePhrase("find files named report.pdf in D:\\docs")?.args.query === "report.pdf", "find file query");
 assert(fileCmd.parseFilePhrase("find files named report.pdf in D:\\docs")?.args.path === "D:\\docs", "find file scope");
+assert(fileCmd.parseFilePhrase("create folder D:\\projects\\notes")?.tool === "files.mkdir" && fileCmd.parseFilePhrase("create folder D:\\projects\\notes")?.args.path === "D:\\projects\\notes", "mkdir phrase");
+assert(fileCmd.parseFilePhrase("create folder notes in D:\\projects")?.args.path === "D:\\projects\\notes", "mkdir in folder phrase");
+assert(fileCmd.parseFilePhrase("write hello world to D:\\projects\\note.txt")?.tool === "files.write", "write phrase");
+assert(fileCmd.parseFilePhrase("write hello world to D:\\projects\\note.txt")?.args.content === "hello world", "write content");
+assert(fileCmd.parseFilePhrase("write hello world to D:\\projects\\note.txt")?.args.path === "D:\\projects\\note.txt", "write path");
+assert(fileCmd.parseFilePhrase("append more text to D:\\projects\\note.txt")?.args.append === true, "append phrase");
+assert(fileCmd.parseFilePhrase("rename D:\\projects\\a.txt to b.txt")?.tool === "files.move", "rename/move phrase");
+assert(fileCmd.parseFilePhrase("rename D:\\projects\\a.txt to b.txt")?.args.destination === "b.txt", "rename destination");
+assert(fileCmd.parseFilePhrase("copy D:\\projects\\a.txt to D:\\backup")?.tool === "files.copy", "copy phrase");
+assert(fileCmd.parseFilePhrase("open file D:\\projects\\note.txt")?.tool === "files.open", "open file phrase");
+assert(fileCmd.parseFilePhrase("open folder D:\\projects\\notes")?.tool === "files.open", "open folder phrase");
 assert(fileCmd.parseFilePhrase("tell me a joke") === null, "unrelated phrase not hijacked as file command");
 
 /* ---- voice loop: live speech tracking, stale callbacks, queued speech, echo guard ---- */

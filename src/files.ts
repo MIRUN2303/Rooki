@@ -3,7 +3,16 @@
    through the model and the files.* tools. */
 
 export interface FileCommand {
-  tool: "files.read" | "files.list" | "files.search" | "files.drives";
+  tool:
+    | "files.read"
+    | "files.list"
+    | "files.search"
+    | "files.drives"
+    | "files.mkdir"
+    | "files.write"
+    | "files.move"
+    | "files.copy"
+    | "files.open";
   args: Record<string, unknown>;
 }
 
@@ -14,6 +23,10 @@ function normPath(raw: string): string {
   if (drive) return `${drive[1].toUpperCase()}:\\`;
   if (/^(?:home|user home|my home|home folder)$/i.test(p)) return "~";
   return p;
+}
+
+function looksPath(p: string): boolean {
+  return /^(?:[a-z]:[\\/]|~|\\\\|\/)/i.test(p) || /^[a-z]:$/i.test(p);
 }
 
 function splitInPhrase(s: string): { query: string; path?: string } {
@@ -38,6 +51,58 @@ export function parseFilePhrase(raw: string): FileCommand | null {
     return { tool: "files.drives", args: {} };
   }
 
+  /* open a file/folder in Explorer or its default app */
+  const open =
+    /^(?:open|launch)\s+(?:the\s+)?(?:file|folder|directory)\s+(.+)$/i.exec(s) ??
+    /^open\s+(.+)$/i.exec(s);
+  if (open) {
+    const p = normPath(open[1]);
+    if (p && looksPath(p)) return { tool: "files.open", args: { path: p } };
+  }
+
+  /* create a folder */
+  const mkdir = /^(?:create|make|new|add)\s+(?:a\s+|the\s+|new\s+)*(?:folder|directory|dir)\s+(?:at\s+|in\s+|named\s+|called\s+)?(.+)$/i.exec(s);
+  if (mkdir) {
+    let p = normPath(mkdir[1]);
+    if (!looksPath(p)) {
+      const m = /^(.+?)\s+(?:in|inside|under|on)\s+(.+)$/i.exec(mkdir[1].trim());
+      const base = m ? normPath(m[2]) : "";
+      if (m && looksPath(base)) p = `${base.replace(/[\\/]+$/, "")}\\${m[1].trim()}`;
+    }
+    if (looksPath(p)) return { tool: "files.mkdir", args: { path: p } };
+  }
+
+  /* write/append text to a file */
+  const writeFile = /^(?:write|save|create)\s+(?:a\s+)?(?:new\s+)?file\s+(.+?)\s+(?:with\s+(?:content|text)\s+|containing\s+)(.+)$/i.exec(s);
+  if (writeFile) {
+    const p = normPath(writeFile[1]);
+    if (looksPath(p)) return { tool: "files.write", args: { path: p, content: writeFile[2].replace(/^["']|["']$/g, "") } };
+  }
+  const append = /^append\s+(.+?)\s+(?:to|into)\s+(.+)$/i.exec(s);
+  if (append) {
+    const p = normPath(append[2]);
+    if (looksPath(p)) return { tool: "files.write", args: { path: p, content: append[1].replace(/^["']|["']$/g, ""), append: true } };
+  }
+  const writeTo = /^(?:write|save|put)\s+(.+?)\s+(?:to|into)\s+(.+)$/i.exec(s);
+  if (writeTo) {
+    const p = normPath(writeTo[2]);
+    if (looksPath(p)) return { tool: "files.write", args: { path: p, content: writeTo[1].replace(/^["']|["']$/g, "") } };
+  }
+
+  /* move/rename and copy */
+  const move = /^(?:move|rename)\s+(?:the\s+)?(?:file\s+|folder\s+|directory\s+)?(.+?)\s+(?:to|as)\s+(.+)$/i.exec(s);
+  if (move) {
+    const src = normPath(move[1]);
+    const dest = normPath(move[2]);
+    if (looksPath(src) && dest) return { tool: "files.move", args: { path: src, destination: dest } };
+  }
+  const copy = /^(?:copy|duplicate)\s+(?:the\s+)?(?:file\s+|folder\s+|directory\s+)?(.+?)\s+to\s+(.+)$/i.exec(s);
+  if (copy) {
+    const src = normPath(copy[1]);
+    const dest = normPath(copy[2]);
+    if (looksPath(src) && looksPath(dest)) return { tool: "files.copy", args: { path: src, destination: dest } };
+  }
+
   /* search for files/folders by name (optionally scoped to a folder) */
   const search = /^(?:find|search(?:\s+for)?|look\s+for|locate)\s+(?:a\s+|the\s+|any\s+|some\s+)?(?:files?|folders?)\s+(?:named\s+|called\s+)?(.+)$/i.exec(s);
   if (search) {
@@ -49,8 +114,8 @@ export function parseFilePhrase(raw: string): FileCommand | null {
 
   /* list a folder */
   const list =
-    /^(?:list|show|read|open|browse)\s+(?:me\s+)?(?:the\s+)?(?:contents?\s+of\s+)?(?:the\s+)?(?:folder|directory|dir)\s+(.+)$/i.exec(s) ??
-    /^(?:list|show|read|open|browse)\s+(?:me\s+)?(?:the\s+)?(?:contents?\s+of\s+)?(?:the\s+)?files?\s+(?:in|inside|under|from|on)\s+(.+)$/i.exec(s) ??
+    /^(?:list|show|read|browse)\s+(?:me\s+)?(?:the\s+)?(?:contents?\s+of\s+)?(?:the\s+)?(?:folder|directory|dir)\s+(.+)$/i.exec(s) ??
+    /^(?:list|show|read|browse)\s+(?:me\s+)?(?:the\s+)?(?:contents?\s+of\s+)?(?:the\s+)?files?\s+(?:in|inside|under|from|on)\s+(.+)$/i.exec(s) ??
     /^(?:list|browse)\s+(?:the\s+)?(?:folder\s+|directory\s+)?(.+)$/i.exec(s) ??
     /^what(?:'s| is)\s+(?:in|inside)\s+(.+)$/i.exec(s);
   if (list) {
@@ -62,7 +127,7 @@ export function parseFilePhrase(raw: string): FileCommand | null {
 
   /* read a file or folder */
   const read =
-    /^(?:read|show|cat|display|view|open)\s+(?:me\s+)?(?:the\s+)?(?:file|contents?\s+of(?:\s+file)?)\s+(.+)$/i.exec(s) ??
+    /^(?:read|show|cat|display|view)\s+(?:me\s+)?(?:the\s+)?(?:file|contents?\s+of(?:\s+file)?)\s+(.+)$/i.exec(s) ??
     /^(?:read|cat)\s+(.+)$/i.exec(s);
   if (read) {
     const p = normPath(read[1]);
