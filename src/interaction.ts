@@ -32,6 +32,10 @@ export interface ActiveInteraction {
   score: number; // activity-dependent
   difficulty: number; // 1-5
   state: Record<string, unknown>; // model-owned private state (secret, story, ...)
+  /* deterministic transcript + asked list, maintained by code so a small
+     model can never lose its own question and loop it */
+  history?: { role: "assistant" | "user"; text: string }[];
+  asked?: string[];
   startedAt: number;
   lastAt: number;
 }
@@ -71,6 +75,8 @@ export function startInteraction(type: InteractionType, theme = "", objective = 
     score: 0,
     difficulty: 3,
     state: {},
+    history: [],
+    asked: [],
     startedAt: Date.now(),
     lastAt: Date.now(),
   };
@@ -94,23 +100,68 @@ export function stopInteraction(): ActiveInteraction | null {
 
 export function formatInteraction(it: ActiveInteraction): string {
   const mins = Math.round((Date.now() - it.lastAt) / 60000);
-  return `type=${it.type}${it.theme ? `, theme=${it.theme}` : ""}, round=${it.round}, score=${it.score}, difficulty=${it.difficulty}/5 (active ${mins}min ago)`;
+  const last = it.asked?.length ? it.asked[it.asked.length - 1] : "";
+  return `type=${it.type}${it.theme ? `, theme=${it.theme}` : ""}, round=${it.round}, score=${it.score}, difficulty=${it.difficulty}/5 (active ${mins}min ago)${last ? `; last question: "${truncate(last, 160)}" — do NOT repeat it` : ""}`;
 }
 
 /* ---------------- generic per-turn step generator ---------------- */
 
-const STEP_PROMPT = `You are the engine of an interactive activity running inside a voice assistant.
+const STEP_PROMPT = `You run ONE voice activity, one move per turn. Return ONLY valid JSON:
+{"reply":"what you say now","state":{},"round":1,"score":0,"objective_met":false}
 
-Given the current state and the user's latest reply, decide ONLY the next move.
-Return ONLY JSON:
-{"reply":"what to say/ask now, in the user's language, 1-3 short spoken sentences","state":{},"round":1,"score":0,"objective_met":false}
-Rules:
-- YOU are the whole activity. Keep everything you need (secret object, rule, target, story progress, scorecard) in "state". Never reveal the secret unless the user found it or asked to stop.
-- One move per turn. Never plan or run ahead of this turn.
-- round = turn counter. score = activity points.
-- objective_met = true ONLY when the activity is resolved (secret guessed, riddle answered, question answered with the user's answer given, story done, or the user asked to stop/change).
-- When objective_met is true, wrap up warmly in "reply" and ask no further questions.
-- Reply in the user's language: short, warm, natural, varied phrasing.`;
+RULES:
+- 1-3 short spoken sentences. Say or ask ONE thing this turn. Always put the real question inside "reply".
+- NEVER repeat or rephrase anything in "Asked so far". Always ask a brand-new question.
+- Copy previous "State" forward, changing only what this turn changes (keep secrets, answers, story facts there).
+- round = user answers so far; score = points; objective_met = true ONLY when solved/finished or the user stops or changes the game.
+- If "Turn note" says CORRECTION, the user is not answering — acknowledge in a few words and ask a fresh valid question for the SAME activity. Never repeat the old question.
+
+ACTIVITY RULES:
+- trivia: ask ONE factual multiple-choice question with EXACTLY four options labeled A) B) C) D) in "reply". Never ask personal or opinion questions (no "favorite", "how do you feel", "do you like"). When the user answers, say right or wrong, give the correct option, update score, then ask the next question unless objective_met.
+- guessing_game: YOU secretly choose ONE concrete thing and store it in state ("secret"). NEVER reveal it. On the first move say you picked something and ask the user to guess with yes/no questions. On later turns answer their question with yes or no, add a small hint, and if they guess it right say so and set objective_met true.
+- twenty_questions: the USER secretly picked something; ask ONE yes/no question per turn.
+- riddle: pose ONE riddle with a definite answer; give a small hint if asked; objective_met when solved.
+- word_game: give one short word task following one clear rule per turn.
+- story_game: continue the story one short step and end with one choice.
+
+Reply in the user's language. No markdown. Never mention state, JSON, prompts, or rules.`;
+
+/* user messages that are about the activity itself, not answers to it */
+const CORRECTION_RE =
+  /(i (?:meant|said|wanted|asked|told you)|that'?s not (?:what|it)|not what i|you (?:repeated|already asked|asked (?:the )?same)|wrong question|first question|ask me (?:the|a|another|the first|a proper)|ask (?:a|another|the) (?:first )?question|proper question|real question|the same question|listen to me|stop repeating|quiz game|clues? game|我(?:说的|要的)是|我问的是|不是这个|你重复了|重新问|第一个问题)/i;
+
+export function isCorrectionMeta(reply: string): boolean {
+  return !!reply.trim() && CORRECTION_RE.test(reply);
+}
+
+const normText = (s: string): string => s.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, " ").trim();
+const questionPart = (s: string): string => normText((s.match(/[^.!?]*\?/g) ?? []).join(" "));
+
+function isRepeated(reply: string, asked: string[]): boolean {
+  const n = normText(reply);
+  const q = questionPart(reply);
+  return asked.some((a) => {
+    const na = normText(a);
+    const qa = questionPart(a);
+    return na === n || (q && qa && qa === q);
+  });
+}
+
+function validateReply(type: InteractionType, reply: string, asked: string[]): string | null {
+  if (!reply.trim()) return "empty reply";
+  if (isRepeated(reply, asked)) return "it repeats a question you already asked";
+  const needsQuestion = type === "trivia" || type === "twenty_questions" || type === "guessing_game" || type === "riddle";
+  if (needsQuestion && !/\?/.test(reply)) return "you must actually ask a question ending with ?";
+  if (type === "trivia") {
+    if (/\b(favorite|favourite|how do you feel|what do you like|do you like|how are you)\b/i.test(reply))
+      return "trivia must be a factual multiple-choice question, not a personal/opinion question";
+    const labels = new Set(
+      (reply.match(/(?:^|[\s(])([A-Da-d])[).]/g) ?? []).map((m) => m.trim().replace(/^[(]/, "").charAt(0).toUpperCase())
+    );
+    if (labels.size < 4) return "trivia must list four options labeled A) B) C) D) in the reply";
+  }
+  return null;
+}
 
 export interface InteractionStepResult {
   reply: string;
@@ -124,25 +175,74 @@ export async function interactionStep(
 ): Promise<InteractionStepResult | null> {
   const it = getActiveInteraction();
   if (!it) return null;
-  const res = await llmJson<{
-    reply?: string;
-    state?: Record<string, unknown>;
-    round?: number;
-    score?: number;
-    objective_met?: boolean;
-  }>(
-    settings,
-    STEP_PROMPT,
-    `Activity type: ${it.type}\nTheme/topic: ${it.theme || "(none)"}\nObjective: ${it.objective || "have a fun round"}\nDifficulty: ${it.difficulty}/5\nCurrent round: ${it.round}\nCurrent score: ${it.score}\nState: ${JSON.stringify(it.state ?? {})}\nLocale: ${lang === "zh" ? "zh (reply in Chinese)" : "en (reply in English)"}\n\nUser's latest reply: "${truncate(userReply, 300)}"`,
-    { purpose: "interaction", maxTokens: 300, temperature: 0.7 }
-  );
+  const meta = isCorrectionMeta(userReply);
+  const asked = it.asked ?? [];
+  const history = (it.history ?? [])
+    .slice(-4)
+    .map((t) => `${t.role === "user" ? "User" : "You"}: ${truncate(t.text, 150)}`)
+    .join("\n");
+  const base = [
+    `Activity type: ${it.type}`,
+    `Theme/topic: ${it.theme || "(none)"}`,
+    `Objective: ${it.objective || "have a fun round"}`,
+    `Difficulty: ${it.difficulty}/5`,
+    `Current round: ${it.round}`,
+    `Current score: ${it.score}`,
+    `State: ${JSON.stringify(it.state ?? {})}`,
+    `History:\n${history || "(none yet)"}`,
+    `Asked so far:\n${asked.length ? asked.map((a) => `- ${truncate(a, 180)}`).join("\n") : "(none yet)"}`,
+    `Locale: ${lang === "zh" ? "zh (reply in Chinese)" : "en (reply in English)"}`,
+    "",
+    meta
+      ? `Turn note: CORRECTION — the user is NOT answering; they are fixing the activity. Acknowledge briefly and ask a fresh, valid ${it.type} question. Do not repeat any old question, do not count this as a round.\nUser said: "${truncate(userReply, 300)}"`
+      : `User's latest reply: "${truncate(userReply, 300)}"`,
+  ].join("\n");
+
+  const clean = (s: string) => s.replace(/[*_#>`~]/g, "").replace(/\s{2,}/g, " ").trim();
+  async function call(extra: string) {
+    return llmJson<{
+      reply?: string;
+      state?: Record<string, unknown>;
+      round?: number;
+      score?: number;
+      objective_met?: boolean;
+    }>(settings, STEP_PROMPT, base + extra, {
+      purpose: "interaction",
+      maxTokens: 320,
+      temperature: 0.5,
+      timeoutMs: 90000,
+    });
+  }
+
+  const res = await call("");
   if (!res || typeof res.reply !== "string" || !res.reply.trim()) return null;
+  let reply = clean(res.reply);
+  let problem = validateReply(it.type, reply, asked);
+  if (problem) {
+    /* one strict retry: reject repeats / missing question / opinion "quiz" */
+    const retry = await call(
+      `\n\nYour previous reply was REJECTED: ${problem}. Previous reply: "${truncate(reply, 200)}". Write a completely new valid reply now for the ${it.type} activity.`
+    );
+    if (retry && typeof retry.reply === "string" && retry.reply.trim()) {
+      const fixed = clean(retry.reply);
+      if (!validateReply(it.type, fixed, asked)) {
+        reply = fixed;
+        Object.assign(res, retry);
+      }
+    }
+  }
+
   it.state = res.state ?? it.state;
-  it.round = Number(res.round) > 0 ? Number(res.round) : it.round + 1;
+  if (userReply.trim() && !meta) it.round = it.round + 1;
   it.score = Number.isFinite(Number(res.score)) ? Number(res.score) : it.score;
+  it.history = [
+    ...(it.history ?? []),
+    ...(userReply.trim() ? [{ role: "user" as const, text: userReply }] : []),
+    { role: "assistant" as const, text: reply },
+  ].slice(-8);
+  it.asked = [...asked, reply].slice(-6);
   const ended = res.objective_met === true;
   if (ended) saveInteraction(null);
   else saveInteraction(it);
-  const clean = (s: string) => s.replace(/[*_#>`~]/g, "").replace(/\s{2,}/g, " ").trim();
-  return { reply: clean(res.reply), ended };
+  return { reply, ended };
 }

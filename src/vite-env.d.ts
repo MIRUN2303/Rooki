@@ -13,6 +13,8 @@ interface RookiDesktopBridge {
   notify: (data: { text: string }) => void;
   setFloatingState: (state: string) => void;
   windowMode: (mode: "full" | "minimized" | "floating") => void;
+  toggleMaximize: () => void;
+  maximizeWindow: () => void;
   floatingSettingsGet: () => Promise<FloatingSettings>;
   floatingSettingsSet: (patch: Partial<FloatingSettings>) => Promise<FloatingSettings>;
 }

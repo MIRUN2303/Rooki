@@ -8,4 +8,4 @@ setlocal
 set ELECTRON_RUN_AS_NODE=
 set ROOKI_DEV=1
 cd /d "%~dp0"
-start /min "" "%~dp0node_modules\electron\dist\electron.exe" "%~dp0"
+start /min "" "%~dp0node_modules\electron\dist\electron.exe" "%~dp0."

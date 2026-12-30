@@ -22,11 +22,11 @@ electron/main.cjs   Desktop shell. With ROOKI_DEV=1 it ITSELF spawns and owns:
                       · agent bridge  → http://127.0.0.1:8766   (tools/agent/server.mjs,
                                                                  whitelisted PowerShell)
                       · STT server    → http://127.0.0.1:8765   (stt_server.py,
-                                                                 FastAPI + NVIDIA NeMo Parakeet,
-                                                                 model cached in tools/models)
+                                                                 FastAPI + TinyASR ONNX int4 via onnx-asr,
+                                                                 model cached in tools/models/hf)
                     Also: tray icon, floating mini-mode window, IPC.
-stt_server.py       Voice input server (NeMo ASR). Model + venv live in tools/.
-tools/setup.ps1     Builds tools/venv + installs NeMo/Parakeet + model inside
+stt_server.py       Voice input server (TinyASR). Model + venv live in tools/.
+tools/setup.ps1     Builds tools/venv + installs onnx-asr/TinyASR + model inside
                     the project folder.
 start_services.cmd  One-click launcher → just starts Electron; Electron wires
                     everything (no duplicate service spawns).
@@ -43,11 +43,11 @@ Port contract (do not change): `5173` UI, `8765` STT, `8766` agent.
 | Windows 10/11 | — | Electron + PowerShell bridges |
 | Git | any recent | clone |
 | Node.js | **20.x LTS or 22 LTS** (`node -v`) | Vite 6, Electron 28, Playwright |
-| Python **3.11 or 3.12** (`python --version`) | — | NeMo Parakeet (torch wheels). Do **not** use 3.13 for the venv. |
+| Python **3.11 or 3.12** (`python --version`) | — | `tools/setup.ps1` venv |
 
-Free disk ~ **9 GB** (npm + Electron + torch/NeMo ~1.5 GB + Parakeet model ~2.4 GB +
-Playwright Chromium). First run downloads all of it; everything it installs lands
-in the project folder (see Env 1.1) — **not** C:\.
+Free disk ~ **3 GB** (npm + Electron ~0.7 GB + onnx-asr/onnxruntime ~0.3 GB +
+TinyASR model ~46 MB + Playwright Chromium). First run downloads it all;
+everything it installs lands in the project folder (see Env 1.1) — **not** C:\.
 
 > If `python` isn't on PATH but `py` works: `py -3.12` is the equivalent for the
 > provisioning step below.
@@ -85,13 +85,12 @@ npm install
 npx playwright install chromium    # agent browser tool (downloads into the project folder)
 ```
 
-### 3.3 Voice / STT stack — venv + NVIDIA NeMo + Parakeet model (in tools/)
+### 3.3 Voice / STT stack — venv + TinyASR (in tools/)
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\setup.ps1
 ```
-This creates `tools\venv`, installs `nemo_toolkit[asr] fastapi uvicorn kokoro soundfile`,
-and downloads the Parakeet model into `tools\models`. ~10 minutes, big downloads.
-Idempotent: safe to re-run.
+This creates `tools\venv`, installs `onnx-asr[cpu,hub] fastapi uvicorn kokoro soundfile`,
+and downloads the TinyASR int4 model (~46 MB) into `tools\models\hf`. Fast, idempotent: safe to re-run.
 
 ### 3.4 Sanity check the wiring
 ```powershell
@@ -106,9 +105,9 @@ npm run selfcheck       # must end with "selfcheck OK"
 ```powershell
 # 1) Start everything (minimized windows) from the project folder:
 start_services.cmd
-# 2) Wait ~30-45s (Electron boots vite, begins warming STT in the background).
+# 2) Wait ~15s (Electron boots vite, loads TinyASR in the background).
 #    The UI should appear; the boot screen shows "stt warming · continues
-#    in background", then resolves to green once NeMo is loaded.
+#    in background", then resolves to green once TinyASR is loaded.
 # 3) Service checks:
 Get-NetTCPConnection -LocalPort 5173 | Select-Object -First 1 State   # Listen
 Get-NetTCPConnection -LocalPort 8766 | Select-Object -First 1 State   # Listen (agent)
@@ -156,7 +155,7 @@ child services on exit.
 | Symptom | Fix |
 |---|---|
 | Electron window stays dark / blank, relaunches | Vite was still starting; it retries every 700 ms. Give it 30s. |
-| "stt warming" never resolves | Re-run `tools\setup.ps1`; confirm `tools\venv\Scripts\python.exe` exists. |
+| "stt warming" never resolves | Re-run `tools\setup.ps1`; confirm `tools\venv\Scripts\python.exe` exists and `tools\models\hf` has the model. |
 | Port 8765/8766 already listening | A stale run owns it; STT self-reuses :8765. Kill the extra node/python and relaunch. |
 | `python` not recognized in setup.ps1 | Install Python 3.12 and re-open the terminal; or run `py -3.12` equivalents manually. |
 | Voice hears nothing | Check microphone permission in Windows + that :8765 answers (Section 4). |

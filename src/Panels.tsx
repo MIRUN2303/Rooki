@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useBentoGlow } from "./useBentoGlow";
 import type { Bi, ChartData, Lang, ResearchResult, SourceRef, Stat } from "./engine";
-import type { ImageRef } from "./research";
+import { findSimilarImages, type ImageRef } from "./research";
 import type { MediaItem } from "./tools";
 
 
@@ -38,6 +38,7 @@ export function ResearchPanel({
   logs,
   result,
   lang,
+  onSearch,
   onClose,
 }: {
   open: boolean;
@@ -46,9 +47,11 @@ export function ResearchPanel({
   logs: LogEntry[];
   result: ResearchResult | null;
   lang: Lang;
+  onSearch?: (query: string) => void;
   onClose: () => void;
 }) {
   const bodyRef = useRef<HTMLDivElement>(null);
+  const [searchQ, setSearchQ] = useState("");
 
   useEffect(() => {
     if (bodyRef.current) bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
@@ -81,6 +84,28 @@ export function ResearchPanel({
           </header>
 
           <div className="panel-body" ref={bodyRef}>
+            {onSearch && (
+              <form
+                className="research-search"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const q = searchQ.trim();
+                  if (!q) return;
+                  onSearch(q);
+                }}
+              >
+                <input
+                  value={searchQ}
+                  onChange={(e) => setSearchQ(e.target.value)}
+                  placeholder={lang === "en" ? "Search the web in browser..." : "?????????"}
+                  aria-label={lang === "en" ? "search the web" : "?????"}
+                  spellCheck={false}
+                />
+                <button type="submit" disabled={!searchQ.trim() || active}>
+                  {active ? (lang === "en" ? "..." : "...") : lang === "en" ? "Search" : "??"}
+                </button>
+              </form>
+            )}
             {logs.map((l, i) => (
               <div
                 key={i}
@@ -166,31 +191,64 @@ export function ResearchPanel({
 export function ImagePanel({
   open,
   images,
+  links = [],
+  query = "",
   loading,
   lang,
   onClose,
 }: {
   open: boolean;
   images: ImageRef[];
+  links?: ImageRef[];
+  query?: string;
   loading: boolean;
   lang: Lang;
   onClose: () => void;
 }) {
   const [slideIdx, setSlideIdx] = useState(0);
+  const [confirmed, setConfirmed] = useState<ImageRef | null>(null);
+  const [similar, setSimilar] = useState<ImageRef[]>([]);
+  const [similarFor, setSimilarFor] = useState<string | null>(null);
+  const [similarLoading, setSimilarLoading] = useState(false);
+  const similarReq = useRef(0);
 
-  /* auto-advance slideshow */
+  /* auto-advance slideshow (paused while confirming / comparing) */
   useEffect(() => {
-    if (!open || images.length < 2) return;
+    if (!open || images.length < 2 || confirmed || similar.length) return;
     const iv = setInterval(() => setSlideIdx((i) => (i + 1) % images.length), 3500);
     return () => clearInterval(iv);
-  }, [open, images.length]);
+  }, [open, images.length, confirmed, similar.length]);
 
-  useEffect(() => { setSlideIdx(0); }, [images]);
+  useEffect(() => {
+    setSlideIdx(0);
+    setConfirmed(null);
+    setSimilar([]);
+    setSimilarFor(null);
+    setSimilarLoading(false);
+    similarReq.current++;
+  }, [images]);
 
-  const mainImg = images[slideIdx % Math.max(images.length, 1)];
+  const mainImg = confirmed ?? images[slideIdx % Math.max(images.length, 1)];
   const thumbs = images
     .filter((_, i) => i !== slideIdx % Math.max(images.length, 1))
     .slice(0, 8);
+  const allLinks = links.length ? links : images;
+
+  const findSimilar = async (im: ImageRef) => {
+    const req = ++similarReq.current;
+    setSimilarLoading(true);
+    setSimilarFor(im.url);
+    setSimilar([]);
+    try {
+      const found = await findSimilarImages(im);
+      if (req !== similarReq.current) return;
+      setSimilar(found.slice(0, 3));
+    } catch {
+      if (req === similarReq.current) setSimilar([]);
+    } finally {
+      if (req === similarReq.current) setSimilarLoading(false);
+    }
+  };
 
   return (
     <aside className={`panel-shell research${open ? " open" : ""}`}>
@@ -199,6 +257,7 @@ export function ImagePanel({
           <header className="panel-head">
             <i className="status-dot" style={{ ["--status-color" as string]: "#35e0ff" }} />
             <span className="panel-title">Images</span>
+            {query && <span className="img-query" title={query}>{query}</span>}
             <span className="panel-count">{images.length ? String(images.length).padStart(2, "0") : ""}</span>
             <button className="icon-btn panel-close" onClick={onClose} aria-label="close">
               <svg width="13" height="13" viewBox="0 0 12 12" fill="none">
@@ -210,16 +269,16 @@ export function ImagePanel({
           <div className="panel-body">
             {loading ? (
               <div className="log-entry">
-                <span className="t">…</span>
+                <span className="t">.</span>
                 <span style={{ color: "var(--ink-faint)" }}>
-                  {lang === "en" ? "Searching images…" : "正在搜索图片…"}
+                  {lang === "en" ? "Searching images." : "正在搜索图片。"}
                 </span>
               </div>
             ) : images.length === 0 ? (
               <div className="log-entry">
-                <span className="t">—</span>
+                <span className="t">-</span>
                 <span style={{ color: "var(--ink-faint)" }}>
-                  {lang === "en" ? "No images found for this topic." : "未找到该主题的图片。"}
+                  {lang === "en" ? "No images found for this topic." : "没有找到相关图片。"}
                 </span>
               </div>
             ) : (
@@ -229,6 +288,76 @@ export function ImagePanel({
                   <img src={mainImg?.thumb ?? mainImg?.url} alt={mainImg?.title || "image"} />
                   {mainImg?.title && <span className="img-slide-caption">{mainImg.title}</span>}
                 </a>
+                {confirmed && (
+                  <div className="img-confirmed">
+                    <span>{lang === "en" ? "Confirmed image" : "已确认图片"}</span>
+                    <button type="button" onClick={() => setConfirmed(null)}>
+                      {lang === "en" ? "Undo" : "撤销"}
+                    </button>
+                  </div>
+                )}
+                {/* confirm: find similar candidates and pick the right one */}
+                <div className="img-confirm-row">
+                  <button
+                    type="button"
+                    className="img-similar-btn"
+                    disabled={!mainImg || similarLoading}
+                    onClick={() => mainImg && void findSimilar(mainImg)}
+                  >
+                    {similarLoading
+                      ? lang === "en"
+                        ? "Finding similar..."
+                        : "正在寻找相似图片..."
+                      : lang === "en"
+                        ? "Find similar to confirm"
+                        : "查找相似图片以确认"}
+                  </button>
+                  {similar.length > 0 && (
+                    <button
+                      type="button"
+                      className="img-similar-cancel"
+                      onClick={() => {
+                        setSimilar([]);
+                        setSimilarFor(null);
+                      }}
+                    >
+                      {lang === "en" ? "Cancel" : "取消"}
+                    </button>
+                  )}
+                </div>
+                {similarFor && !similarLoading && similar.length === 0 && (
+                  <div className="img-similar-note">
+                    {lang === "en" ? "No similar candidates found." : "没有找到相似图片。"}
+                  </div>
+                )}
+                {similar.length > 0 && (
+                  <div className="img-similar">
+                    <div className="img-similar-head">
+                      {lang === "en" ? "Pick the correct image" : "选择正确的图片"}
+                    </div>
+                    {similar.slice(0, 3).map((im, i) => (
+                      <button
+                        key={i}
+                        type="button"
+                        className="img-similar-item"
+                        onClick={() => {
+                          setConfirmed(im);
+                          setSimilar([]);
+                          setSimilarFor(null);
+                        }}
+                        title={im.title || im.url}
+                      >
+                        <img src={im.thumb} alt="" loading="lazy" />
+                        <span className="img-similar-meta">
+                          <span className="img-similar-title">{im.title || (lang === "en" ? "candidate" : "候选图片")}</span>
+                          {im.similarity !== undefined && (
+                            <span className="img-similar-score">{im.similarity}%</span>
+                          )}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
                 {/* thumbnail strip */}
                 {thumbs.length > 0 && (
                   <div className="img-slide-thumbs">
@@ -238,7 +367,10 @@ export function ImagePanel({
                         className="img-slide-thumb"
                         onClick={() => {
                           const realIdx = images.indexOf(im);
-                          if (realIdx >= 0) setSlideIdx(realIdx);
+                          if (realIdx >= 0) {
+                            setSlideIdx(realIdx);
+                            setConfirmed(null);
+                          }
                         }}
                         aria-label={`view ${im.title || `image ${i + 1}`}`}
                       >
@@ -246,6 +378,28 @@ export function ImagePanel({
                       </button>
                     ))}
                   </div>
+                )}
+                {/* every image source link, kept collapsed to avoid flooding */}
+                {allLinks.length > 0 && (
+                  <details className="img-links">
+                    <summary>
+                      {lang === "en" ? `All image links (${allLinks.length})` : `全部图片链接 (${allLinks.length})`}
+                    </summary>
+                    <div className="img-links-list">
+                      {allLinks.map((im, i) => (
+                        <a
+                          key={`${im.url}-${i}`}
+                          href={im.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title={im.url}
+                        >
+                          <span className="img-link-title">{im.title || im.url}</span>
+                          <span className="img-link-url">{im.url}</span>
+                        </a>
+                      ))}
+                    </div>
+                  </details>
                 )}
               </div>
             )}

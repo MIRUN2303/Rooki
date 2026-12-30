@@ -18,11 +18,16 @@ const PORT = 8766;
    page. Inner text of the rendered page is returned (JS-heavy sites work). */
 let browser = null;
 
+async function getBrowser() {
+  const { chromium } = await import("playwright");
+  if (!browser || !browser.isConnected()) browser = await chromium.launch({ headless: true });
+  return browser;
+}
+
 async function crawl(url) {
   try {
-    const { chromium } = await import("playwright");
-    if (!browser) browser = await chromium.launch({ headless: true });
-    const page = await browser.newPage();
+    const b = await getBrowser();
+    const page = await b.newPage();
     try {
       await page.goto(url, { waitUntil: "domcontentloaded", timeout: 20000 });
       await page.waitForTimeout(1500); /* let JS-rendered content settle */
@@ -39,6 +44,217 @@ async function crawl(url) {
   }
 }
 
+/* Real-browser image extraction from a page: meta previews + rendered <img>
+   elements with resolution hints so relevance ranking can drop icons/trackers. */
+async function pageImages(target, query) {
+  try {
+    const b = await getBrowser();
+    const page = await b.newPage({ viewport: { width: 1280, height: 900 } });
+    try {
+      await page.goto(target, { waitUntil: "domcontentloaded", timeout: 20000 });
+      await page.waitForTimeout(1000);
+      const data = await page.evaluate(() => {
+        const out = [];
+        const seen = new Set();
+        const abs = (u) => {
+          try {
+            const x = new URL(String(u || "").trim(), location.href).href;
+            return /^https?:\/\//i.test(x) ? x : "";
+          } catch {
+            return "";
+          }
+        };
+        const add = (rawUrl, title, width, height, kind) => {
+          const url = abs(rawUrl);
+          if (!url || seen.has(url)) return;
+          if (/\.(?:svg|ico|gif)(?:[?#]|$)/i.test(url)) return;
+          if (/(?:sprite|spacer|pixel|tracking|1x1|blank\.)/i.test(url)) return;
+          const w = Number(width) || 0;
+          const h = Number(height) || 0;
+          if (w && w < 120) return;
+          if (h && h < 100) return;
+          seen.add(url);
+          out.push({
+            url,
+            thumb: url,
+            title: String(title || "").replace(/\s+/g, " ").trim().slice(0, 160),
+            width: w,
+            height: h,
+            kind,
+          });
+        };
+        document
+          .querySelectorAll('meta[property="og:image"],meta[name="og:image"],meta[name="twitter:image"],meta[property="twitter:image"],link[rel="image_src"]')
+          .forEach((el) => {
+            const content = el.getAttribute("content") || el.getAttribute("href") || "";
+            add(content, document.title || "page image", 0, 0, "meta");
+          });
+        document.querySelectorAll("img").forEach((img) => {
+          const srcset = (img.getAttribute("srcset") || "").trim();
+          let best = img.currentSrc || img.src || img.getAttribute("data-src") || img.getAttribute("data-lazy-src") || "";
+          if (!best && srcset) best = srcset.split(",").pop()?.trim().split(/\s+/)[0] || "";
+          const title = img.alt || img.title || img.getAttribute("aria-label") || document.title || "";
+          add(best, title, img.naturalWidth || img.width, img.naturalHeight || img.height, "img");
+        });
+        return {
+          url: location.href,
+          title: document.title || "",
+          images: out.slice(0, 36),
+        };
+      });
+      return { ok: true, url: data.url || target, title: data.title, images: data.images };
+    } finally {
+      await page.close().catch(() => {});
+    }
+  } catch (e) {
+    return { ok: false, url: target, error: e?.message ?? String(e), images: [] };
+  }
+}
+
+/* Real-browser web search fallback for JavaScript-heavy / blocked pages. */
+async function browserSearch(query) {
+  const b = await getBrowser();
+  const engines = [
+    {
+      id: "duckduckgo",
+      url: `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`,
+      parse: () =>
+        [...document.querySelectorAll(".result")].map((el) => {
+          const a = el.querySelector(".result__a");
+          const sn = el.querySelector(".result__snippet");
+          return {
+            name: a?.textContent?.trim() ?? "",
+            href: a?.getAttribute("href") ?? "",
+            excerpt: sn?.textContent?.trim() ?? "",
+          };
+        }),
+    },
+    {
+      id: "bing",
+      url: `https://www.bing.com/search?q=${encodeURIComponent(query)}`,
+      parse: () =>
+        [...document.querySelectorAll("li.b_algo")].map((el) => {
+          const a = el.querySelector("h2 a");
+          const sn = el.querySelector(".b_caption p, .b_algoSlug");
+          return {
+            name: a?.textContent?.trim() ?? "",
+            href: a?.getAttribute("href") ?? "",
+            excerpt: sn?.textContent?.trim() ?? "",
+          };
+        }),
+    },
+    {
+      id: "google",
+      url: `https://www.google.com/search?q=${encodeURIComponent(query)}&num=10`,
+      parse: () =>
+        [...document.querySelectorAll("a h3")].map((h3) => {
+          const a = h3.closest("a");
+          const block = h3.closest("div.g, div.MjjYud, div");
+          const sn = block?.querySelector(".VwiC3b, .IsZvec, .lEBKkf");
+          return {
+            name: h3.textContent?.trim() ?? "",
+            href: a?.getAttribute("href") ?? "",
+            excerpt: sn?.textContent?.trim() ?? "",
+          };
+        }),
+    },
+    {
+      id: "brave",
+      url: `https://search.brave.com/search?q=${encodeURIComponent(query)}`,
+      parse: () =>
+        [...document.querySelectorAll("div.snippet")].map((el) => {
+          const a = el.querySelector("a");
+          const sn = el.querySelector(".snippet-description, .snippet-content");
+          return {
+            name: el.querySelector(".title, h3, a")?.textContent?.trim() ?? "",
+            href: a?.getAttribute("href") ?? "",
+            excerpt: sn?.textContent?.trim() ?? "",
+          };
+        }),
+    },
+  ];
+  const settled = await Promise.all(
+    engines.map(async (engine) => {
+      const page = await b.newPage({ viewport: { width: 1280, height: 900 } });
+      try {
+        await page.goto(engine.url, { waitUntil: "domcontentloaded", timeout: 18000 });
+        await page.waitForTimeout(1000);
+        const raw = await page.evaluate(engine.parse);
+        const out = [];
+        const seen = new Set();
+        for (const r of raw) {
+          let href = r.href || "";
+          try {
+            const u = new URL(href, "https://www.google.com");
+            const uddg = u.searchParams.get("uddg");
+            if (uddg) href = decodeURIComponent(uddg);
+          } catch {
+            /* keep href */
+          }
+          if (!r.name || !/^https?:\/\//i.test(href)) continue;
+          try {
+            if (new URL(href).hostname.includes("google.")) continue;
+          } catch { continue; }
+          if (seen.has(href)) continue;
+          seen.add(href);
+          out.push({
+            name: r.name.slice(0, 160),
+            url: href,
+            domain: new URL(href).hostname.replace(/^www\./, ""),
+            excerpt: (r.excerpt || "").slice(0, 320),
+          });
+        }
+        return { engine: engine.id, results: out.slice(0, 12) };
+      } catch {
+        return { engine: engine.id, results: [] };
+      } finally {
+        await page.close().catch(() => {});
+      }
+    })
+  );
+  /* round-robin merge across engines so every engine contributes near the top */
+  const merged = [];
+  const seen = new Set();
+  const maxLen = Math.max(0, ...settled.map((s) => s.results.length));
+  for (let i = 0; i < maxLen && merged.length < 20; i++) {
+    for (const s of settled) {
+      const r = s.results[i];
+      if (!r) continue;
+      const key = r.url.replace(/[?#].*$/, "").replace(/^https?:\/\/(?:www\.)?/i, "").replace(/\/+$/, "").toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(r);
+      if (merged.length >= 20) break;
+    }
+  }
+  if (merged.length) {
+    return {
+      ok: true,
+      engines: settled.filter((s) => s.results.length).map((s) => s.engine),
+      results: merged,
+    };
+  }
+  return { ok: false, error: "browser search returned no results", results: [] };
+}
+
+async function crawlImages(urls, query) {
+  const targets = [...new Set((urls || []).map((u) => String(u || "").trim()).filter((u) => /^https?:\/\//i.test(u)))].slice(0, 4);
+  const settled = await Promise.allSettled(targets.map((u) => pageImages(u, query)));
+  const out = [];
+  const seen = new Set();
+  const pages = [];
+  for (let i = 0; i < settled.length; i++) {
+    const r = settled[i];
+    if (r.status !== "fulfilled" || !r.value?.ok) continue;
+    pages.push({ url: r.value.url || targets[i], title: r.value.title || "" });
+    for (const im of r.value.images || []) {
+      if (!im.url || seen.has(im.url)) continue;
+      seen.add(im.url);
+      out.push({ ...im, source: r.value.url || targets[i], pageTitle: r.value.title || "", title: im.title || r.value.title || "" });
+    }
+  }
+  return { ok: true, images: out.slice(0, 80), pages };
+}
 const TOOLS = new Set([
   "system.volume_get",
   "system.volume_set",
@@ -69,6 +285,12 @@ const TOOLS = new Set([
   "media.play_pause",
   "media.next",
   "media.previous",
+  "cursor.get",
+  "cursor.move",
+  "cursor.click",
+  "cursor.scroll",
+  "cursor.drag",
+  "screen.look",
 ]);
 
 function run(tool, args) {
@@ -137,6 +359,47 @@ createServer(async (req, res) => {
     return res.end(JSON.stringify(result));
   }
   /* ── Memory endpoints ─────────────────────────────────────────────────── */
+  if (req.method === "POST" && url.pathname === "/web/images") {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    let urls = [];
+    let query = "";
+    try {
+      const parsed = JSON.parse(body);
+      urls = Array.isArray(parsed.urls) ? parsed.urls : parsed.url ? [parsed.url] : [];
+      query = String(parsed.query ?? "");
+    } catch {
+      /* fall through */
+    }
+    if (!urls.length) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ ok: false, error: "urls required", images: [] }));
+    }
+    const t0 = Date.now();
+    const result = await crawlImages(urls, query);
+    result.ms = Date.now() - t0;
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify(result));
+  }
+  if (req.method === "POST" && url.pathname === "/web/search") {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    let query = "";
+    try {
+      query = String(JSON.parse(body).query ?? "").trim();
+    } catch {
+      /* fall through */
+    }
+    if (!query) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ ok: false, error: "query required", results: [] }));
+    }
+    const t0 = Date.now();
+    const result = await browserSearch(query);
+    result.ms = Date.now() - t0;
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify(result));
+  }
   if (req.method === "GET" && url.pathname === "/memory/get") {
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify({ ok: true, memory: memory.formatForPrompt() }));

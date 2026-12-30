@@ -13,9 +13,11 @@ import {
   resetRecord,
   speak,
   speakQueued,
+  playAlarm,
   stopSpeaking,
   isSpeaking,
   isTranscriptionQuiet,
+  looksLikeSpokenEcho,
   STATE_COLORS,
   type VoiceState,
   getInputDeviceId,
@@ -70,7 +72,7 @@ import {
   type WorkingMemory,
   type SessionThread,
 } from "./memory";
-import { researchTopic, webImageSearch, type ImageRef, type ResearchMode } from "./research";
+import { researchTopic, searchImages, type ImageRef, type ResearchMode } from "./research";
 import {
   emotionStyle,
   refAction,
@@ -107,6 +109,17 @@ import DailyBriefing, {
 } from "./DailyBriefing";
 import { getCurrentLocation, getWeather } from "./weather";
 import MapPanel from "./MapPanel";
+import { parseCursorPhrase } from "./cursor";
+import { parseAppPhrase } from "./apps";
+import { parseFilePhrase } from "./files";
+import {
+  parseImagePhrase,
+  parseUiPhrase,
+  type UiCommand,
+  type UiResult,
+  type UiState,
+  type UiTarget,
+} from "./uiControl";
 
 const loc = (b: Bi, lang: Lang) => b[lang];
 
@@ -138,6 +151,8 @@ export default function App() {
   const [researchExpanded, setResearchExpanded] = useState(false);
   const [result, setResult] = useState<ResearchResult | null>(null);
   const [images, setImages] = useState<ImageRef[]>([]);
+  const [imageLinks, setImageLinks] = useState<ImageRef[]>([]);
+  const [imageQuery, setImageQuery] = useState("");
   const [imagesLoading, setImagesLoading] = useState(false);
   const [stackTab, setStackTab] = useState<"research" | "images" | "sched" | "map">("research");
   const [dataOpen, setDataOpen] = useState(false);
@@ -154,6 +169,29 @@ export default function App() {
   const [showBriefing, setShowBriefing] = useState(false);
   const [briefingData, setBriefingData] = useState<BriefingData | null>(null);
 
+  const uiRef = useRef<UiState>({
+    researchOpen: false,
+    stackTab: "research",
+    schedOpen: false,
+    mapOpen: false,
+    dataOpen: false,
+    mediaOpen: false,
+    settingsOpen: false,
+    hasChart: false,
+    hasMedia: false,
+  });
+  uiRef.current = {
+    researchOpen,
+    stackTab,
+    schedOpen,
+    mapOpen,
+    dataOpen,
+    mediaOpen,
+    settingsOpen,
+    hasChart: !!chart,
+    hasMedia: !!media,
+  };
+
   const langRef = useRef<Lang>("en");
   const phaseRef = useRef<VoiceState>("idle");
   const micOnRef = useRef(false);
@@ -164,6 +202,11 @@ export default function App() {
   const sttPendingRef = useRef(false);
   const asrRef = useRef(0);
   const timersRef = useRef<number[]>([]);
+  const capTimerRef = useRef<number | null>(null);
+  const turnSeqRef = useRef(0);
+  const speechSeqRef = useRef(0);
+  const speakTimerRef = useRef<number | null>(null);
+  const spokenTextRef = useRef("");
   const chatListRef = useRef<HTMLDivElement>(null);
   const turnRef = useRef(false);
   const pendingRef = useRef<string[]>([]);
@@ -178,6 +221,7 @@ export default function App() {
     phaseRef.current = s;
     setPhase(s);
     setState(s);
+    window.rookiDesktop?.setFloatingState(s);
   };
 
   const pushMsg = (m: Omit<Message, "id">) =>
@@ -206,6 +250,24 @@ export default function App() {
   const clearTimers = () => {
     timersRef.current.forEach((id) => clearTimeout(id));
     timersRef.current = [];
+  };
+
+  const clearCap = () => {
+    if (capTimerRef.current !== null) clearTimeout(capTimerRef.current);
+    capTimerRef.current = null;
+  };
+
+  const clearSpeakTimer = () => {
+    if (speakTimerRef.current !== null) clearTimeout(speakTimerRef.current);
+    speakTimerRef.current = null;
+  };
+
+  /* cancel any live reply and invalidate its completion callbacks/timers */
+  const cancelSpeech = () => {
+    speechSeqRef.current++;
+    clearSpeakTimer();
+    spokenTextRef.current = "";
+    stopSpeaking();
   };
 
   /* ---- daily briefing helpers ---- */
@@ -256,7 +318,16 @@ export default function App() {
     return items;
   }
 
-  useEffect(() => () => { clearTimers(); stopMic(); }, []);
+  useEffect(
+    () => () => {
+      clearTimers();
+      clearCap();
+      clearSpeakTimer();
+      stopSpeaking();
+      stopMic();
+    },
+    []
+  );
 
   /* scheduler engine — restart recovery + due-task firing */
   useEffect(() => {
@@ -264,14 +335,19 @@ export default function App() {
     startScheduler();
   }, [booted]);
 
-  /* speak reminders/notifications aloud (queued — never cuts a reply) */
+  /* alarm + speak reminders/notifications (speech queued — never cuts a reply) */
   useEffect(() => {
-    if (!booted || !speakOn) return;
+    if (!booted) return;
     return onNotification((n) => {
+      playAlarm();
+      if (!speakOn) return;
       const lang = langRef.current;
       const msg = n.message ? `. ${n.message}` : "";
       const line = n.missed ? `${n.title}${msg}` : `${lang === "en" ? "Reminder." : "提醒。"} ${n.title}${msg}`;
-      speakQueued(line, lang);
+      window.setTimeout(() => {
+        resetRecord();
+        speakQueued(line, lang, () => resetRecord());
+      }, 900);
     });
   }, [booted, speakOn]);
 
@@ -307,28 +383,201 @@ export default function App() {
     applyMemoryDecay();
   }, [booted]);
 
-  /* tools open the panel contextually (scheduler.create / list) */
+  /* tools open panels contextually (scheduler / map) */
   useEffect(() => {
-    const onOpen = (e: Event) => {
+    const onSched = (e: Event) => {
       setSchedOpen(true);
+      setStackTab("sched");
       if ((e as CustomEvent).detail?.view === "list") setSchedListHint((n) => n + 1);
     };
-    window.addEventListener("rooki-scheduler-open", onOpen);
-    return () => window.removeEventListener("rooki-scheduler-open", onOpen);
+    const onMap = () => {
+      setMapOpen(true);
+      setStackTab("map");
+    };
+    window.addEventListener("rooki-scheduler-open", onSched);
+    window.addEventListener("rooki-map-open", onMap);
+    return () => {
+      window.removeEventListener("rooki-scheduler-open", onSched);
+      window.removeEventListener("rooki-map-open", onMap);
+    };
   }, []);
 
-  /* map panel open event */
+  /* interface control: switch tabs or open/close panels on command */
   useEffect(() => {
-    const onOpen = () => setMapOpen(true);
-    window.addEventListener("rooki-map-open", onOpen);
-    return () => window.removeEventListener("rooki-map-open", onOpen);
+    const onUi = (e: Event) => {
+      const d = (e as CustomEvent<{ command?: UiCommand; result?: UiResult }>).detail;
+      if (!d?.command) return;
+      const { action, target } = d.command;
+      const cur = uiRef.current;
+      const next: UiState = { ...cur };
+      const label = (t: UiTarget) =>
+        t === "all"
+          ? "all panels"
+          : t === "calendar"
+            ? "the calendar"
+            : t === "map"
+              ? "the map"
+              : t === "settings"
+                ? "settings"
+                : t === "chart"
+                  ? "the chart"
+                  : t === "media"
+                    ? "the media player"
+                    : `the ${t} tab`;
+      const show = (): string | null => {
+        switch (target) {
+          case "research":
+            next.researchOpen = true;
+            next.stackTab = "research";
+            return null;
+          case "images":
+            next.researchOpen = true;
+            next.stackTab = "images";
+            return null;
+          case "calendar":
+            next.schedOpen = true;
+            next.stackTab = "sched";
+            return null;
+          case "map":
+            next.mapOpen = true;
+            next.stackTab = "map";
+            return null;
+          case "settings":
+            next.settingsOpen = true;
+            return null;
+          case "chart":
+            if (!next.hasChart) return "There's no chart to show yet.";
+            next.dataOpen = true;
+            return null;
+          case "media":
+            if (!next.hasMedia) return "Nothing is playing right now.";
+            next.dataOpen = true;
+            next.mediaOpen = true;
+            return null;
+          default:
+            return "That panel doesn't exist.";
+        }
+      };
+      const close = () => {
+        switch (target) {
+          case "research":
+          case "images":
+            next.researchOpen = false;
+            break;
+          case "calendar":
+            next.schedOpen = false;
+            break;
+          case "map":
+            next.mapOpen = false;
+            break;
+          case "settings":
+            next.settingsOpen = false;
+            break;
+          case "chart":
+            next.dataOpen = false;
+            break;
+          case "media":
+            next.mediaOpen = false;
+            break;
+          case "all":
+            next.researchOpen = false;
+            next.schedOpen = false;
+            next.mapOpen = false;
+            next.dataOpen = false;
+            next.mediaOpen = false;
+            next.settingsOpen = false;
+            break;
+        }
+      };
+      const active = (s: UiState) => {
+        switch (target) {
+          case "research":
+            return s.researchOpen && s.stackTab === "research";
+          case "images":
+            return s.researchOpen && s.stackTab === "images";
+          case "calendar":
+            return s.schedOpen && s.stackTab === "sched";
+          case "map":
+            return s.mapOpen && s.stackTab === "map";
+          case "settings":
+            return s.settingsOpen;
+          case "chart":
+            return s.dataOpen && s.hasChart;
+          case "media":
+            return s.dataOpen && s.mediaOpen && s.hasMedia;
+          default:
+            return s.researchOpen || s.schedOpen || s.mapOpen || s.dataOpen || s.mediaOpen || s.settingsOpen;
+        }
+      };
+      const before = active(cur);
+      let error: string | null = null;
+      if (action === "close") close();
+      else if (action === "toggle") {
+        if (before) close();
+        else error = show();
+      } else error = show();
+      if (error) {
+        d.result = { ok: false, error, message: error };
+        return;
+      }
+      if (!next.researchOpen && (next.stackTab === "research" || next.stackTab === "images"))
+        next.stackTab = next.schedOpen ? "sched" : next.mapOpen ? "map" : "research";
+      if (!next.schedOpen && next.stackTab === "sched")
+        next.stackTab = next.researchOpen ? "research" : next.mapOpen ? "map" : "research";
+      if (!next.mapOpen && next.stackTab === "map")
+        next.stackTab = next.researchOpen ? "research" : next.schedOpen ? "sched" : "research";
+      const after = active(next);
+      const ok = action === "close" ? !after : action === "show" ? after : after !== before;
+      let message = "";
+      if (!ok) message = "That didn't work.";
+      else if (action === "close") message = target === "all" ? "Closed all panels." : `Closed ${label(target)}.`;
+      else if (action === "toggle") message = `${after ? "Opened" : "Closed"} ${label(target)}.`;
+      else if (target === "research" || target === "images") message = `Switched to ${label(target)}.`;
+      else if (target === "calendar") message = "Opened the calendar.";
+      else if (target === "map") message = "Opened the map.";
+      else if (target === "settings") message = "Opened settings.";
+      else if (target === "chart") message = "Showing the chart.";
+      else message = "Showing the media player.";
+      const wasResearchOpen = cur.researchOpen;
+      uiRef.current = next;
+      if (next.researchOpen !== cur.researchOpen) setResearchOpen(next.researchOpen);
+      if (next.stackTab !== cur.stackTab) setStackTab(next.stackTab);
+      if (next.schedOpen !== cur.schedOpen) setSchedOpen(next.schedOpen);
+      if (next.mapOpen !== cur.mapOpen) setMapOpen(next.mapOpen);
+      if (next.dataOpen !== cur.dataOpen) setDataOpen(next.dataOpen);
+      if (next.mediaOpen !== cur.mediaOpen) setMediaOpen(next.mediaOpen);
+      if (next.settingsOpen !== cur.settingsOpen) setSettingsOpen(next.settingsOpen);
+      if (wasResearchOpen && !next.researchOpen) setResearchActive(false);
+      d.result = { ok, message, error: ok ? undefined : "The interface didn't change.", state: next };
+    };
+    window.addEventListener("rooki-ui", onUi);
+    return () => window.removeEventListener("rooki-ui", onUi);
   }, []);
 
-  /* the dock follows whatever got opened last */
+  /* image search results open the Images tab directly */
   useEffect(() => {
-    if (mapOpen) setStackTab("map");
-    else if (schedOpen) setStackTab("sched");
-  }, [mapOpen, schedOpen]);
+    const onImgs = (e: Event) => {
+      const d = (e as CustomEvent<{ action?: string; images?: ImageRef[]; links?: ImageRef[]; query?: string }>).detail;
+      if (!d) return;
+      if (d.action === "loading") {
+        setImages([]);
+        setImageLinks([]);
+        setImageQuery(String(d.query ?? ""));
+        setImagesLoading(true);
+        setResearchOpen(true);
+        setStackTab("images");
+      } else if (d.action === "set") {
+        setImages(Array.isArray(d.images) ? d.images : []);
+        setImageLinks(Array.isArray(d.links) ? d.links : []);
+        if (d.query) setImageQuery(String(d.query));
+        setImagesLoading(false);
+        setResearchOpen(true);
+        setStackTab("images");
+      }
+    };
+    window.addEventListener("rooki-images", onImgs);
+    return () => window.removeEventListener("rooki-images", onImgs);
+  }, []);
 
   /* session summary on leave — consumed once at next boot, never repeats */
   useEffect(() => {
@@ -366,24 +615,45 @@ export default function App() {
 
   /* ---------------- voice handling (always-on) ---------------- */
 
-  /* force-end a stuck utterance after 15s of continuous speech */
+  /* one cap timer per utterance; stale caps from earlier turns are cleared */
   const armCap = () => {
-    later(() => {
-      if (phaseRef.current === "listening" && micOnRef.current) transcribeUtterance();
+    clearCap();
+    capTimerRef.current = window.setTimeout(() => {
+      capTimerRef.current = null;
+      if (phaseRef.current === "listening" && micOnRef.current) void transcribeUtterance();
     }, 15000);
   };
 
+  const resumeListening = () => {
+    if (!micOnRef.current) {
+      setPhaseBoth("idle");
+      return;
+    }
+    clearCap();
+    resetRecord(); /* drop speech captured while ROOKI was talking */
+    startRecord();
+    setPhaseBoth("listening");
+    armCap();
+  };
+
   const transcribeUtterance = async () => {
-    if (transcribingRef.current) return;
+    if (transcribingRef.current || phaseRef.current !== "listening") return;
+    if (isSpeaking() || isTranscriptionQuiet()) {
+      armCap(); /* own speech/alarm still audible - check again later */
+      return;
+    }
     transcribingRef.current = true;
+    clearCap();
     const t0 = performance.now();
+    let stayThinking = false;
     try {
       const blob = await stopRecord();
       if (!micOnRef.current) return;
       startRecord();
-      if (!blob || blob.size <= 4096) return; /* noise only — keep listening */
+      if (!blob || blob.size <= 4096) return; /* noise only - keep listening */
       setSttBusy(true);
       setPhaseBoth("thinking");
+      stayThinking = true;
       const text = await transcribe(blob);
       if (text) {
         asrRef.current = Math.round(performance.now() - t0);
@@ -395,28 +665,35 @@ export default function App() {
         later(() => {
           if (!sttPendingRef.current) return; /* already submitted manually */
           sttPendingRef.current = false;
+          if (phaseRef.current === "thinking") {
+            setPhaseBoth("listening");
+            armCap();
+          }
           send(text);
-        }, 900);
+        }, 350);
+      } else {
+        stayThinking = false;
       }
     } catch {
+      stayThinking = false;
       setSttErr(true);
       later(() => setSttErr(false), 2600);
     } finally {
       setSttBusy(false);
       transcribingRef.current = false;
-      if (phaseRef.current === "thinking") setPhaseBoth(micOnRef.current ? "listening" : "idle");
-      armCap();
+      const ph = phaseRef.current as string;
+      if (!stayThinking && ph === "thinking")
+        setPhaseBoth(micOnRef.current ? "listening" : "idle");
+      if ((phaseRef.current as string) === "listening") armCap();
     }
   };
 
   const startListening = () => {
     setSttErr(false);
     micOnRef.current = true;
-    stopSpeaking(); /* interrupt ROOKI's own speech — user is talking now */
-    setPhaseBoth("listening");
-    startRecord();
-    armCap();
-    /* NOTE: callers already ran startMic(deviceId) — do NOT open a second
+    cancelSpeech(); /* interrupt ROOKI's own speech - user is talking now */
+    resumeListening();
+    /* NOTE: callers already ran startMic(deviceId) - do NOT open a second
        stream here; leaked duplicate captures degraded recognition */
   };
 
@@ -427,27 +704,32 @@ export default function App() {
     /(^|[^a-z])stop([^a-z]|$)|stop talking|stop speaking|shut up|quiet|enough|pause|hold on|never ?mind|rooki ?stop|停|停下|停一下|别说了|别讲了|住口|闭嘴|安静|暂停/i;
 
   const bargeIn = () => {
-    stopSpeaking();
+    cancelSpeech();
     sttPendingRef.current = false;
-    resetRecord();
     setPhaseBoth("listening");
+    resetRecord();
     startRecord();
+    armCap();
   };
 
+  /* Ignore a transcript that is just an echo of what ROOKI is saying; a short
+     user interrupt ("stop") still works. */
   const checkInterrupt = async () => {
-    if (transcribingRef.current) return;
+    if (transcribingRef.current || !isSpeaking()) return;
     transcribingRef.current = true;
     try {
       const blob = await stopRecord();
       resetRecord();
       startRecord();
-      if (!blob || blob.size <= 4096) return; /* noise only — keep listening */
+      if (!blob || blob.size <= 4096) return; /* noise only - keep listening */
       const text = await transcribe(blob);
-      if (text && INTERRUPT_RE.test(text)) bargeIn();
-      /* anything else the mic picked up while ROOKI spoke is DISCARED —
+      if (!text || !isSpeaking() || phaseRef.current !== "speaking") return;
+      if (looksLikeSpokenEcho(text, spokenTextRef.current)) return;
+      if (INTERRUPT_RE.test(text)) bargeIn();
+      /* anything else the mic picked up while ROOKI spoke is DISCARED -
          it never becomes a turn, so no echo loop */
     } catch {
-      /* STT hiccup — ignore, keep monitoring */
+      /* STT hiccup - ignore, keep monitoring */
     } finally {
       transcribingRef.current = false;
     }
@@ -473,17 +755,19 @@ export default function App() {
   const toggleVoice = () => {
     if (micOnRef.current) {
       micOnRef.current = false;
+      clearCap();
       stopListening();
-      setPhaseBoth("idle");
+      /* let an in-flight answer finish; otherwise go idle */
+      if (phaseRef.current !== "speaking" && phaseRef.current !== "thinking")
+        setPhaseBoth("idle");
       return;
     }
-    if (sttPendingRef.current) return; /* a pending auto-send will submit */
     startMic(getInputDeviceId()).then((r) => {
       if (!r.ok) {
         pushMsg({ role: "ai", text: micFailMsg(r) });
         return;
       }
-      startListening();
+      if (!micOnRef.current) startListening();
     });
   };
 
@@ -546,8 +830,8 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
     let speechSince = 0;
     let silenceSince = 0;
     const iv = setInterval(() => {
-      if (isTranscriptionQuiet()) {
-        /* ROOKI's own queued speech (reminders / instant replies) is audible —
+      if (isTranscriptionQuiet() || isSpeaking()) {
+        /* ROOKI's own speech (reply, queued reminder, alarm tail) is audible -
            don't let the mic turn it into a user utterance */
         speechSince = 0;
         silenceSince = 0;
@@ -632,31 +916,60 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
     };
   }, [phase]);
 
-  /* watchdog: if nothing is in flight and the phase is stuck in a waiting
-     state (timers cleared, hung turn, dead STT), return to listening */
+  /* watchdog: if nothing is in flight and the phase is stuck idle/completed
+     (lost timer, dead speech callback), return to listening with a clean buffer */
   useEffect(() => {
     const iv = setInterval(() => {
       if (!micOnRef.current || busyRef.current || turnRef.current || transcribingRef.current) return;
       const s = phaseRef.current;
-      if (s === "idle" || s === "completed" || s === "researching") setPhaseBoth("listening");
+      if (s !== "idle" && s !== "completed") return;
+      if (isSpeaking()) return;
+      resetRecord();
+      startRecord();
+      setPhaseBoth("listening");
+      armCap();
     }, 2500);
     return () => clearInterval(iv);
   }, []);
 
   /* ---------------- answering ---------------- */
 
-  const answer = (text: string, emotion?: string) => {
+  const finishSpeaking = (seq: number) => {
+    if (seq !== speechSeqRef.current) return;
+    setPhaseBoth("completed");
+    clearSpeakTimer();
+    speakTimerRef.current = window.setTimeout(() => {
+      speakTimerRef.current = null;
+      if (seq !== speechSeqRef.current) return;
+      resumeListening();
+    }, 200);
+  };
+
+  /* Phase follows the real utterance lifecycle (onEnd/watchdog) instead of a
+     guessed duration, so hearing never resumes while ROOKI is still talking. */
+  const startAnswerSpeech = (text: string, spoken: string | undefined, emotion?: string) => {
+    const seq = ++speechSeqRef.current;
+    clearSpeakTimer();
+    const line = spoken ?? text;
+    spokenTextRef.current = line;
     resetRecord(); /* clear mic buffer so ROOKI's own voice isn't transcribed */
+    setPhaseBoth("speaking");
+    const started =
+      speakOn && line
+        ? speak(line, langRef.current, emotionStyle(emotion ?? ""), () => finishSpeaking(seq))
+        : false;
+    if (!started) {
+      speakTimerRef.current = window.setTimeout(() => {
+        speakTimerRef.current = null;
+        if (seq === speechSeqRef.current) finishSpeaking(seq);
+      }, 450);
+    }
+  };
+
+  const answer = (text: string, emotion?: string) => {
     pushMsg({ role: "ai", text, accent: STATE_COLORS.speaking.accent });
     floatConversation(lastUserRef.current, text, "speaking");
-    setPhaseBoth("speaking");
-    if (speakOn) speak(text, langRef.current, emotionStyle(emotion ?? ""));
-    const dur = Math.min(4000, 1400 + text.length * 38);
-    later(() => setPhaseBoth("completed"), dur);
-    later(() => {
-      resetRecord();
-      setPhaseBoth(micOnRef.current ? "listening" : "idle");
-    }, dur + 2400);
+    startAnswerSpeech(text, undefined, emotion);
   };
 
   const answerWithData = (
@@ -665,17 +978,9 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
     spoken?: string,
     emotion?: string
   ) => {
-    resetRecord();
     pushMsg({ role: "ai", text, accent: STATE_COLORS.speaking.accent, ...m });
     floatConversation(lastUserRef.current, text, "speaking");
-    setPhaseBoth("speaking");
-    if (speakOn) speak(spoken ?? text, langRef.current, emotionStyle(emotion ?? ""));
-    const dur = Math.min(4000, 1400 + text.length * 38);
-    later(() => setPhaseBoth("completed"), dur);
-    later(() => {
-      resetRecord();
-      setPhaseBoth(micOnRef.current ? "listening" : "idle");
-    }, dur + 2400);
+    startAnswerSpeech(text, spoken, emotion);
   };
 
   /* ---------------- research flow ---------------- */
@@ -689,6 +994,8 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
     setResearchExpanded(false);
     setResult(null);
     setImages([]);
+    setImageLinks([]);
+    setImageQuery("");
     setImagesLoading(true);
     setStackTab("research");
     setLogs([]);
@@ -737,15 +1044,22 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
     /* show the Images tab immediately (the answer speaks at the same time);
        images populate asynchronously underneath */
     setStackTab("images");
-    webImageSearch(loc(res.topic, lang))
-      .then((imgs) => {
+    const topicText = loc(res.topic, lang);
+    setImageQuery(topicText);
+    searchImages(
+      topicText,
+      res.sources.map((s) => s.url).filter((u): u is string => !!u)
+    )
+      .then(({ images: imgs, links }) => {
         if (seq !== researchSeqRef.current) return;
         setImages(imgs);
+        setImageLinks(links);
         setImagesLoading(false);
       })
       .catch(() => {
         if (seq !== researchSeqRef.current) return;
         setImages([]);
+        setImageLinks([]);
         setImagesLoading(false);
       });
     if (!silent) {
@@ -837,8 +1151,10 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
 
   const stopAll = (lang: Lang, reply?: string) => {
     clearTimers();
-    stopMic();
-    stopSpeaking();
+    clearCap();
+    cancelSpeech();
+    sttPendingRef.current = false;
+    turnSeqRef.current++;
     researchSeqRef.current++;
     busyRef.current = false;
     turnRef.current = false;
@@ -1061,7 +1377,7 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
   /* AI path: one orchestrator — understand → execute plan → synthesize.
      runTurn does the routing via the capability registry; the app is the
      executor (deps). Deterministic fallback only when the LLM is absent. */
-  const aiTurn = async (raw: string, lang: Lang) => {
+  const aiTurn = async (raw: string, lang: Lang, seq: number) => {
     const t0 = performance.now();
     const deps = {
       lang,
@@ -1073,6 +1389,7 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
       onTool: toolEvent,
     };
     const outcome = await runTurn(raw, settings, lang, names, deps);
+    if (seq !== turnSeqRef.current) return; /* cancelled by stop/new turn */
     if ("error" in outcome) {
       answer(llmDownMsg(lang, outcome.error), "neutral");
       const tr: TurnTrace = {
@@ -1224,17 +1541,19 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
   const quickReply = (text: string) => {
     pushMsg({ role: "ai", text, accent: STATE_COLORS.speaking.accent });
     floatConversation(lastUserRef.current, text, "speaking");
-    if (speakOn) speakQueued(text, langRef.current);
+    if (speakOn) {
+      resetRecord(); /* don't mix own confirmation into the next user utterance */
+      speakQueued(text, langRef.current, () => resetRecord());
+    }
   };
 
-  /* parse a percent out of whatever the OS bridge returned for get_* */
-  const readPct = (r: ToolResult): number | null => {
-    try {
-      const m = JSON.stringify(r.data ?? "").match(/-?\d{1,3}/);
-      return m ? Math.max(0, Math.min(100, parseInt(m[0], 10))) : null;
-    } catch {
-      return null;
-    }
+  /* read the percent the device actually reported (never guess from other numbers) */
+  const readPct = (r: ToolResult, key: "volume" | "brightness"): number | null => {
+    if (!r.ok || !r.data || typeof r.data !== "object") return null;
+    const raw = (r.data as Record<string, unknown>)[key];
+    if (raw === undefined || raw === null || raw === "") return null;
+    const n = typeof raw === "number" ? raw : Number(raw);
+    return Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : null;
   };
 
   const matchFastCommand = (raw: string, lang: Lang): { run: () => Promise<void> } | null => {
@@ -1261,6 +1580,83 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
       };
     }
 
+    /* interface control: switch tabs / open / close panels */
+    const uiCmd = parseUiPhrase(raw);
+    if (uiCmd) {
+      return {
+        run: async () => {
+          const r = await executeTool(
+            toolByName("ui.control") as ToolDef,
+            { action: uiCmd.action, target: uiCmd.target },
+            deps()
+          );
+          quickReply(r.summary || r.error || (r.ok ? "Done." : "Couldn't do that."));
+        },
+      };
+    }
+
+    /* image requests: show images of X, or images for the current result */
+    const imgCmd = parseImagePhrase(raw);
+    if (imgCmd) {
+      return {
+        run: async () => {
+          const r = await executeTool(
+            toolByName("images.search") as ToolDef,
+            imgCmd.query ? { query: imgCmd.query } : {},
+            deps()
+          );
+          quickReply(r.summary || r.error || (r.ok ? "Done." : "Couldn't find images."));
+        },
+      };
+    }
+
+    /* mouse/screen control fast bind: move/click/scroll/drag says what it means */
+    const curCmd = parseCursorPhrase(raw);
+    if (curCmd) {
+      return {
+        run: async () => {
+          const r = await executeTool(toolByName(curCmd.tool) as ToolDef, curCmd.args, deps());
+          quickReply(r.summary || r.error || (r.ok ? "Done." : "I couldn't do that."));
+        },
+      };
+    }
+
+    /* system files/folders: list/read/search/drives */
+    const fileCmd = parseFilePhrase(raw);
+    if (fileCmd) {
+      return {
+        run: async () => {
+          const r = await executeTool(toolByName(fileCmd.tool) as ToolDef, fileCmd.args, deps());
+          quickReply(r.summary || r.error || (r.ok ? "Done." : "I couldn't read that."));
+        },
+      };
+    }
+
+    /* desktop app control: open/close/focus/list apps */
+    const appCmd = parseAppPhrase(raw);
+    if (appCmd) {
+      return {
+        run: async () => {
+          const r = await executeTool(toolByName(appCmd.tool) as ToolDef, appCmd.args, deps());
+          const okMsg =
+            appCmd.tool === "app.list"
+              ? r.summary || "Here are the open apps."
+              : appCmd.tool === "app.close"
+                ? zh
+                  ? `已关闭 ${appCmd.args.name}。`
+                  : `Closed ${appCmd.args.name}.`
+                : appCmd.tool === "app.focus"
+                  ? zh
+                    ? `已切换到 ${appCmd.args.name}。`
+                    : `Switched to ${appCmd.args.name}.`
+                  : zh
+                    ? `已打开 ${appCmd.args.name}。`
+                    : `Opened ${appCmd.args.name}.`;
+          quickReply(r.ok ? okMsg : r.error || r.summary || "Couldn't control that app.");
+        },
+      };
+    }
+
     /* image-editing context ("brightness of the image") is NOT the display */
     if (/image|photo|picture|pic|图片|照片|海报|图像/.test(t)) return null;
 
@@ -1283,7 +1679,11 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
     }
 
     const target: "volume" | "brightness" | null =
-      /volume|音量|声音/.test(t) ? "volume" : /brightness|亮度/.test(t) ? "brightness" : null;
+      /\bvolume\b|\baudio (?:level|volume)\b|\bsound (?:level|volume)\b|\bsystem (?:audio|sound)\b|音量|声音|音频/.test(t)
+        ? "volume"
+        : /brightness|亮度/.test(t)
+          ? "brightness"
+          : null;
 
     if (!target) {
       const mPrev = /\bprevious\b|上一首|上一曲|回头/.test(t);
@@ -1310,91 +1710,88 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
     const explicitSet = /\bset\b|\bto\b|到|设为|调成/.test(t);
 
     if (target === "volume") {
-      if (/\b(mute|muted)\b|静音/.test(t))
-        return { run: () => act("system.volume_mute", {}, zh ? "已静音。" : "Muted.", zh ? "静音失败。" : "Couldn't mute.") };
+      if (/\bunmute\b|\bunmuted\b|取消静音/.test(t))
+        return {
+          run: async () => {
+            const r = await executeTool(toolByName("system.volume_mute") as ToolDef, { mute: false }, deps());
+            quickReply(r.ok ? (zh ? "已取消静音。" : "Unmuted.") : zh ? "取消静音失败。" : "Couldn't unmute.");
+          },
+        };
+      if (/\bmute\b|\bmuted\b|静音/.test(t))
+        return {
+          run: async () => {
+            const r = await executeTool(toolByName("system.volume_mute") as ToolDef, { mute: true }, deps());
+            quickReply(r.ok ? (zh ? "已静音。" : "Muted.") : zh ? "静音失败。" : "Couldn't mute.");
+          },
+        };
       if (to != null)
         return {
-          run: () =>
-            act(
-              "system.volume_set",
-              { value: to },
-              zh ? `音量设为 ${to}%。` : `Volume set to ${to}%.`,
-              zh ? "设置音量失败。" : "Failed to set the volume."
-            ),
+          run: async () => {
+            const r = await executeTool(toolByName("system.volume_set") as ToolDef, { pct: to }, deps());
+            const v = readPct(r, "volume");
+            if (!r.ok || v == null) return quickReply(zh ? "设置音量失败。" : "Failed to set the volume.");
+            quickReply(zh ? `音量设为 ${v}%。` : `Volume set to ${v}%.`);
+          },
         };
       if (up)
         return {
-          run: () =>
-            act(
-              "system.volume_delta",
-              { delta: 10 },
-              zh ? "音量已调大。" : "Volume up.",
-              zh ? "调高音量失败。" : "Couldn't turn the volume up."
-            ),
+          run: async () => {
+            const r = await executeTool(toolByName("system.volume_delta") as ToolDef, { delta: 10 }, deps());
+            const v = readPct(r, "volume");
+            if (!r.ok) return quickReply(zh ? "调高音量失败。" : "Couldn't turn the volume up.");
+            quickReply(v != null ? (zh ? `音量调到 ${v}%。` : `Volume is now ${v}%.`) : zh ? "音量已调大。" : "Volume up.");
+          },
         };
       if (down)
         return {
-          run: () =>
-            act(
-              "system.volume_delta",
-              { delta: -10 },
-              zh ? "音量已调小。" : "Volume down.",
-              zh ? "调低音量失败。" : "Couldn't turn it down."
-            ),
+          run: async () => {
+            const r = await executeTool(toolByName("system.volume_delta") as ToolDef, { delta: -10 }, deps());
+            const v = readPct(r, "volume");
+            if (!r.ok) return quickReply(zh ? "调低音量失败。" : "Couldn't turn it down.");
+            quickReply(v != null ? (zh ? `音量调到 ${v}%。` : `Volume is now ${v}%.`) : zh ? "音量已调小。" : "Volume down.");
+          },
         };
       return {
         run: async () => {
           const r = await executeTool(toolByName("system.volume_get") as ToolDef, {}, deps());
-          const v = readPct(r);
+          const v = readPct(r, "volume");
           if (!r.ok || v == null) return quickReply(zh ? "读不到当前音量。" : "Can't read the volume right now.");
-          quickReply(zh ? `当前音量是 ${v}%。` : `Volume is at ${v}%.`);
+          const muted = typeof r.data === "object" && r.data !== null && (r.data as { muted?: unknown }).muted === true;
+          quickReply(zh ? `当前音量是 ${v}%。${muted ? "已静音。" : ""}` : `Volume is at ${v}%${muted ? " (muted)" : ""}.`);
         },
       };
     }
 
     /* brightness — no delta tool, so step via get+set */
-    if (to != null && explicitSet) {
-      const v = to;
-      return {
-        run: () =>
-          act(
-            "system.brightness_set",
-            { value: v },
-            zh ? `亮度设为 ${v}%。` : `Brightness set to ${v}%.`,
-            zh ? "设置亮度失败。" : "Failed to set brightness."
-          ),
-      };
-    }
+    const setBrightness = (v: number) => ({
+      run: async () => {
+        const r = await executeTool(toolByName("system.brightness_set") as ToolDef, { pct: v }, deps());
+        const got = readPct(r, "brightness");
+        if (!r.ok || got == null) return quickReply(zh ? "设置亮度失败。" : "Failed to set brightness.");
+        quickReply(zh ? `亮度设为 ${got}%。` : `Brightness set to ${got}%.`);
+      },
+    });
+    if (to != null && (explicitSet || (!up && !down))) return setBrightness(to);
     if (up || down) {
       const delta = up ? 15 : -15;
       return {
         run: async () => {
           const g = await executeTool(toolByName("system.brightness_get") as ToolDef, {}, deps());
-          const cur = readPct(g);
+          const cur = readPct(g, "brightness");
           if (!g.ok || cur == null)
             return quickReply(zh ? "调不了，读不到当前亮度。" : "Can't adjust brightness — can't read the current value.");
           const next = Math.max(0, Math.min(100, cur + delta));
-          const r = await executeTool(toolByName("system.brightness_set") as ToolDef, { value: next }, deps());
-          quickReply(
-            r.ok ? (zh ? (up ? "亮度调高了。" : "亮度调低了。") : up ? "Brightened." : "Dimmed.") : zh ? "调整亮度失败。" : "Failed to change brightness."
-          );
+          const r = await executeTool(toolByName("system.brightness_set") as ToolDef, { pct: next }, deps());
+          const got = readPct(r, "brightness");
+          if (!r.ok || got == null) return quickReply(zh ? "调整亮度失败。" : "Failed to change brightness.");
+          quickReply(zh ? `亮度调到 ${got}%。` : `Brightness is now ${got}%.`);
         },
       };
     }
-    if (to != null)
-      return {
-        run: () =>
-          act(
-            "system.brightness_set",
-            { value: to },
-            zh ? `亮度设为 ${to}%。` : `Brightness set to ${to}%.`,
-            zh ? "设置亮度失败。" : "Failed to set brightness."
-          ),
-      };
     return {
       run: async () => {
         const r = await executeTool(toolByName("system.brightness_get") as ToolDef, {}, deps());
-        const v = readPct(r);
+        const v = readPct(r, "brightness");
         if (!r.ok || v == null) return quickReply(zh ? "读不到当前亮度。" : "Can't read the brightness right now.");
         quickReply(zh ? `当前亮度是 ${v}%。` : `Brightness is at ${v}%.`);
       },
@@ -1419,21 +1816,24 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
     void rememberLanguage(lang);
     captureFeedback(raw);
     pushMsg({ role: "user", text: raw });
-    /* a new turn must not inherit the previous turn's research panel */
-    setResult(null);
-    setLogs([]);
-    setImages([]);
-    setImagesLoading(true);
-    setChart(null);
-    /* media keeps playing — only "stop" or a new play request clears it */
+    /* keep research/images/chart data so tabs can be reopened on command;
+       a new research or chart request overwrites it */
+    /* media keeps playing - only "stop" or a new play request clears it */
     if (!/play|song|music|video|pause|resume|next|previous/i.test(raw)) {
       setMediaOpen(false);
     }
     setDataOpen(false);
     setResearchOpen(false);
+    /* new turn owns the floor: stop any old reply, drop old audio */
+    clearCap();
+    cancelSpeech();
+    resetRecord();
     if (anyProviderConfigured(settings)) {
+      setPhaseBoth("thinking");
       turnRef.current = true;
-      aiTurn(raw, lang).finally(() => {
+      const seq = ++turnSeqRef.current;
+      aiTurn(raw, lang, seq).finally(() => {
+        if (seq !== turnSeqRef.current) return; /* superseded/cancelled */
         turnRef.current = false;
         /* run any command that arrived while this turn was busy */
         const next = pendingRef.current.shift();
@@ -1483,7 +1883,11 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
         </button>
         <button
           className="icon-btn"
-          onClick={() => setMapOpen((v) => !v)}
+          onClick={() => {
+            const open = !mapOpen;
+            setMapOpen(open);
+            if (open) setStackTab("map");
+          }}
           title="map"
           aria-label="open map"
         >
@@ -1494,7 +1898,11 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
         </button>
         <button
           className="icon-btn"
-          onClick={() => setSchedOpen((v) => !v)}
+          onClick={() => {
+            const open = !schedOpen;
+            setSchedOpen(open);
+            if (open) setStackTab("sched");
+          }}
           title="scheduler"
           aria-label="open scheduler"
         >
@@ -1515,16 +1923,28 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
           </svg>
         </button>
         {window.rookiDesktop && (
-          <button
-            className="icon-btn"
-            onClick={() => window.rookiDesktop!.windowMode("minimized")}
-            title="minimize window"
-            aria-label="minimize window"
-          >
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-              <path d="M2.5 11.5h11" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-            </svg>
-          </button>
+          <>
+            <button
+              className="icon-btn"
+              onClick={() => window.rookiDesktop!.windowMode("minimized")}
+              title="minimize window"
+              aria-label="minimize window"
+            >
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                <path d="M2.5 11.5h11" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+              </svg>
+            </button>
+            <button
+              className="icon-btn"
+              onClick={() => window.rookiDesktop!.toggleMaximize()}
+              title="maximize / restore window"
+              aria-label="maximize window"
+            >
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                <rect x="3" y="3" width="10" height="10" rx="1.2" stroke="currentColor" strokeWidth="1.3" />
+              </svg>
+            </button>
+          </>
         )}
       </header>
 
@@ -1603,6 +2023,10 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
               logs={logs}
               result={result}
               lang={langRef.current}
+              onSearch={(q) => {
+                const query = q.trim();
+                if (query) void startResearch(query, langRef.current);
+              }}
               onClose={() => {
                 clearTimers();
                 setResearchOpen(false);
@@ -1614,6 +2038,8 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
             <ImagePanel
               open={researchOpen}
               images={images}
+              links={imageLinks}
+              query={imageQuery}
               loading={imagesLoading}
               lang={langRef.current}
               onClose={() => {

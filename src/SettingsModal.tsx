@@ -1,7 +1,10 @@
 import { useEffect, useState, useCallback } from "react";
 import {
+  activeProviderId,
   anyProviderConfigured,
+  effectiveModel,
   fetchModelsFor,
+  providerConfigured,
   PROVIDER_INFO,
   PROVIDER_ORDER,
   suggestedModel,
@@ -73,8 +76,7 @@ export default function SettingsModal({ open, settings, onChange, onClose, onCle
     setNotes({});
     /* live model lists per configured provider (silent) */
     for (const id of PROVIDER_ORDER) {
-      const cfg = settings.providers[id];
-      if (!cfg?.key.trim()) continue;
+      if (!providerConfigured(settings, id)) continue;
       fetchModelsFor(settings, id).then((live) => {
         if (live.length) setModelLists((prev) => ({ ...prev, [id]: live }));
       });
@@ -99,7 +101,7 @@ export default function SettingsModal({ open, settings, onChange, onClose, onCle
       /* auto-fix model problems from the provider's OWN live catalog —
          never from a paid/stale suggestion. Only live models are allowed. */
       const live = modelLists[id] ?? [];
-      if (!live.length && settings.providers[id].key.trim()) {
+      if (!live.length && providerConfigured(settings, id)) {
         const fetched = await fetchModelsFor(settings, id);
         if (fetched.length) {
           setModelLists((prev) => ({ ...prev, [id]: fetched }));
@@ -290,52 +292,93 @@ export default function SettingsModal({ open, settings, onChange, onClose, onCle
           )}
 
           <div className="set-group">
-            <span className="set-group-title">AI providers</span>
+            <span className="set-group-title">AI model</span>
             <p className="set-hint">
-              Groq is used first; if it fails, ROOKI automatically falls back to Gemini, then Mistral.
-              Keys are stored in your browser and never shown in logs or the debug panel.
+              ROOKI answers with the selected model. If it is unreachable, it falls back to the other
+              connected models. Keys stay in this browser and never appear in logs.
             </p>
+            <label className="set-field">
+              <span>Active model</span>
+              <select
+                value={activeProviderId(settings) ?? ""}
+                onChange={(e) =>
+                  onChange({
+                    ...settings,
+                    activeProvider: (e.target.value || undefined) as ProviderId | undefined,
+                  })
+                }
+              >
+                {PROVIDER_ORDER.filter((id) => providerConfigured(settings, id)).map((id) => (
+                  <option key={id} value={id}>
+                    {PROVIDER_INFO[id].name} — {effectiveModel(settings, id)}
+                  </option>
+                ))}
+                {!anyProviderConfigured(settings) && <option value="">Not configured</option>}
+              </select>
+            </label>
             {PROVIDER_ORDER.map((id) => {
               const info = PROVIDER_INFO[id];
               const cfg = settings.providers[id];
               const test = tests[id];
               const busy = testing === id;
+              const configured = providerConfigured(settings, id);
+              const live = modelLists[id] ?? [];
+              const model = cfg.model.trim() || info.defaultModels[0];
               return (
                 <div className="set-card" key={id}>
                   <div className="set-row">
                     <span>
                       {info.name}
-                      <span className="set-tag">Priority {info.priority}</span>
+                      {id === "ollama" && <span className="set-tag">local</span>}
                     </span>
-                    <span className={`set-tag ${cfg.key.trim() ? "ok" : ""}`}>
-                      {cfg.key.trim() ? "key set" : "no key"}
+                    <span className={`set-tag ${configured ? "ok" : ""}`}>
+                      {!info.requiresKey ? (configured ? "ready" : "no model") : configured ? "key set" : "no key"}
                     </span>
                   </div>
+                  {info.requiresKey && (
+                    <label className="set-field">
+                      <span>API key</span>
+                      <input
+                        type="password"
+                        value={cfg.key}
+                        placeholder="paste your key here"
+                        onChange={(e) => setProvider(id, { key: e.target.value })}
+                      />
+                    </label>
+                  )}
                   <label className="set-field">
-                    <span>API key</span>
+                    <span>{info.requiresKey ? "Base URL (optional)" : "Server URL"}</span>
                     <input
-                      type="password"
-                      value={cfg.key}
-                      placeholder="paste your key here"
-                      onChange={(e) => setProvider(id, { key: e.target.value })}
+                      type="text"
+                      value={cfg.baseUrl ?? ""}
+                      placeholder={info.baseUrl}
+                      onChange={(e) => setProvider(id, { baseUrl: e.target.value })}
                     />
                   </label>
                   <label className="set-field">
                     <span>Model</span>
-                    <input
-                      type="text"
-                      list={`rooki-models-${id}`}
-                      value={cfg.model}
-                      placeholder={info.defaultModels[0]}
-                      onChange={(e) => setProvider(id, { model: e.target.value })}
-                    />
-                    <datalist id={`rooki-models-${id}`}>
-                      {(modelLists[id] ?? info.defaultModels).map((m) => (
-                        <option key={m} value={m} />
-                      ))}
-                    </datalist>
+                    {live.length > 0 ? (
+                      <select value={model} onChange={(e) => setProvider(id, { model: e.target.value })}>
+                        {!live.includes(model) && <option value={model}>{model} (not running)</option>}
+                        {live.map((m) => (
+                          <option key={m} value={m}>
+                            {m}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        value={cfg.model}
+                        placeholder={info.defaultModels[0]}
+                        onChange={(e) => setProvider(id, { model: e.target.value })}
+                      />
+                    )}
                   </label>
-                  <button className="set-btn" disabled={busy || testing === "all"} onClick={() => runTest(id)}>
+                  {id === "ollama" && (
+                    <p className="set-hint">Local Ollama server — no API key needed. Install a model and it appears here.</p>
+                  )}
+                  <button className="set-btn" disabled={busy || testing === "all" || !configured} onClick={() => runTest(id)}>
                     {busy ? "Testing…" : "Test connection"}
                   </button>
                   {test && (
@@ -349,13 +392,13 @@ export default function SettingsModal({ open, settings, onChange, onClose, onCle
                 </div>
               );
             })}
-            <button className="set-btn" disabled={testing === "all"} onClick={runTestAll}>
+            <button className="set-btn" disabled={testing === "all" || !anyProviderConfigured(settings)} onClick={runTestAll}>
               {testing === "all" ? "Testing all…" : "Test all connections"}
             </button>
             {!anyProviderConfigured(settings) && (
               <p className="set-hint err">
-                No provider configured — add at least one API key above. Without one, ROOKI falls back
-                to local-only tools and says so honestly.
+                No model configured — set up local Ollama or add a cloud API key above. Without one, ROOKI
+                falls back to local-only tools and says so honestly.
               </p>
             )}
           </div>

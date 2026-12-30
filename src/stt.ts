@@ -1,4 +1,4 @@
-/* STT Client — posts audio to local Parakeet server */
+/* STT Client — posts audio to local TinyASR server */
 
 const STT_URL = "http://127.0.0.1:8765/v1/audio/transcriptions";
 
@@ -8,7 +8,7 @@ export async function transcribe(blob: Blob): Promise<string> {
   try {
     const form = new FormData();
     form.append("file", blob, "audio.webm");
-    form.append("model", "nvidia/parakeet-tdt-0.6b-v2");
+    form.append("model", "tinyasr-onnx/en-ru-uk-int4");
     const res = await fetch(STT_URL, {
       method: "POST",
       body: form,

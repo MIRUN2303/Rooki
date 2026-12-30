@@ -35,7 +35,8 @@ import {
   geocodeAddress,
   reverseGeocode,
 } from "./weather";
-import type { ResearchMode } from "./research";
+import { searchImages, type ResearchMode } from "./research";
+import { parseUiCommand, type UiCommand, type UiResult } from "./uiControl";
 import type { ResearchResult } from "./engine";
 import {
   type InteractionType,
@@ -83,12 +84,100 @@ const s400 = first(400);
 
 /* ---------------- OS tools (via the local agent bridge) ---------------- */
 
+/* models and fast binds name the target differently (value/percent/level) —
+   accept every alias so a percent never silently becomes 0 */
+export function percentArg(args: Record<string, unknown>): number | null {
+  for (const k of ["pct", "value", "percent", "percentage", "level"]) {
+    const v = args[k];
+    if (v === undefined || v === null || String(v).trim() === "") continue;
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : null;
+  }
+  return null;
+}
+
 const os = (name: string, desc: string, permission: "auto" | "confirm" = "auto"): ToolDef => ({
   name,
   desc,
   permission,
-  run: (args) => callAgent(name, args),
-  render: (data) => JSON.stringify(data),
+  run: (args) => {
+    if (name === "system.volume_set" || name === "system.brightness_set") {
+      const pct = percentArg(args);
+      if (pct !== null) return callAgent(name, { ...args, pct });
+    }
+    return callAgent(name, args);
+  },
+  render: (data) => {
+    const d = (data ?? {}) as Record<string, unknown>;
+    const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? Math.round(v) : Number(v));
+    if (name === "app.list") {
+      const apps = (Array.isArray(data) ? data : (d.apps as unknown[]) ?? []) as { name?: string; title?: string }[];
+      return apps.length ? apps.slice(0, 12).map((a) => `${a.name}${a.title ? ` "${s80(String(a.title))}"` : ""}`).join(", ") : "no apps with open windows";
+    }
+    if (name === "app.open" || name === "app.close" || name === "app.focus") {
+      const verb = d.action === "focused" ? "focused" : d.action === "launched" ? "launched" : d.action === "closed" ? "closed" : name.split(".")[1];
+      const target = String(d.app ?? d.name ?? "");
+      const detail =
+        name === "app.open" && d.verified === false ? " (launch not confirmed)" :
+        name === "app.close" && d.verified === false ? " (still running)" : "";
+      return `${verb} ${target}${detail}`.trim();
+    }
+    if (name === "files.drives") {
+      const drives = (Array.isArray(d.drives) ? d.drives : []) as { root?: string; name?: string; label?: string; freeGB?: number; totalGB?: number }[];
+      return drives.length
+        ? drives.map((x) => `${x.root || x.name}${x.label ? ` (${x.label})` : ""} ${x.freeGB ?? "?"}/${x.totalGB ?? "?"} GB free`).join("; ")
+        : "no ready drives found";
+    }
+    if (name === "files.desktop" || name === "files.list" || (name === "files.read" && d.isDirectory === true)) {
+      const items = (Array.isArray(d.items) ? d.items : []) as { name?: string; path?: string; kind?: string }[];
+      const head = items
+        .slice(0, 80)
+        .map((x) => `${x.name}${x.kind === "folder" ? "/" : ""}`)
+        .join(", ");
+      const more = Number(d.total ?? items.length) > Math.min(items.length, 80) || d.truncated === true;
+      return `${d.path}${d.isDirectory ? " (folder)" : ""}: ${head || "empty folder"}${more ? ` ... (${d.total ?? items.length} items total)` : ""}`;
+    }
+    if (name === "files.search") {
+      const hits = (Array.isArray(d.hits) ? d.hits : []) as { path?: string; kind?: string }[];
+      return hits.length
+        ? `found ${hits.length}: ${hits.slice(0, 20).map((h) => h.path || "").join(" | ")}`
+        : `no files or folders matching "${d.query ?? ""}"${d.scoped ? ` under ${(Array.isArray(d.roots) ? d.roots : []).join(", ")}` : ""}`;
+    }
+    if (name === "files.read") {
+      const content = String(d.content ?? "");
+      return `file ${d.path}${d.truncated ? " (truncated)" : ""} [${d.encoding ?? "text"}]:\n${content.slice(0, 2600)}`;
+    }
+    if (name === "files.recent") {
+      const files = (Array.isArray(d.files) ? d.files : []) as { path?: string; modified?: string }[];
+      return files.length
+        ? `recent files: ${files.map((f) => `${f.path} (${f.modified})`).join(" | ")}`
+        : `no recent files in the last ${d.days ?? 0} day(s)`;
+    }
+    if (name === "system.volume_get") return `volume is at ${num(d.volume)}%${d.muted === true ? " (muted)" : ""}`;
+    if (name === "system.volume_set") return `volume set to ${num(d.volume)}%`;
+    if (name === "system.volume_delta") return d.volume !== undefined ? `volume is now ${num(d.volume)}%` : "volume changed";
+    if (name === "system.volume_mute") return typeof d.muted === "boolean" ? (d.muted ? "muted" : "unmuted") : "volume mute toggled";
+    if (name === "system.brightness_get") return `brightness is at ${num(d.brightness)}%`;
+    if (name === "system.brightness_set") return `brightness set to ${num(d.brightness)}%`;
+    if (name === "cursor.get") return `cursor is at (${d.x}, ${d.y}) on ${d.width}x${d.height}`;
+    if (name === "cursor.move") return `moved cursor to (${d.x}, ${d.y})`;
+    if (name === "cursor.click") {
+      const label = d.element ? `"${d.element}"${d.elementType ? ` (${d.elementType})` : ""}` : `(${d.x}, ${d.y})`;
+      return `clicked ${label} with ${d.button ?? "left"} button${Number(d.clicks) > 1 ? ` x${d.clicks}` : ""}`;
+    }
+    if (name === "cursor.scroll") return `scrolled ${d.direction} ${d.amount ?? 0} step(s) at (${d.x}, ${d.y})`;
+    if (name === "cursor.drag") return `dragged cursor from (${d.x1}, ${d.y1}) to (${d.x2}, ${d.y2})`;
+    if (name === "screen.look") {
+      const els = (Array.isArray(d.elements) ? d.elements : []) as { name?: string; type?: string; x?: number; y?: number }[];
+      const names = els
+        .filter((e) => e.name)
+        .slice(0, 70)
+        .map((e) => `${e.name}${e.type ? ` [${e.type}]` : ""}${typeof e.x === "number" ? ` @${e.x},${e.y}` : ""}`)
+        .join(", ");
+      return `screen ${d.width}x${d.height}; active window: ${d.activeWindow || "unknown"}; visible controls: ${names || "none detected"}`;
+    }
+    return JSON.stringify(data);
+  },
 });
 
 export interface MediaTrack {
@@ -285,8 +374,8 @@ export function getLastChart(): LastChart | null {
 }
 
 const TOOLS: ToolDef[] = [
-  os("system.brightness_set", "set display brightness to a percent (0-100)", "auto"),
-  os("system.brightness_get", "read current display brightness"),
+  os("system.brightness_set", "set display brightness; args {pct: 0-100}", "auto"),
+  os("system.brightness_get", "read current display brightness percent"),
   os("wifi.status", "check whether Wi-Fi is on and currently connected network state"),
   os("wifi.list", "list available nearby Wi-Fi networks"),
   os("wifi.connect", "reconnect Wi-Fi to a saved network profile — args {ssid}"),
@@ -294,22 +383,29 @@ const TOOLS: ToolDef[] = [
   os("bt.status", "check Bluetooth radio and connected devices"),
   os("bt.list", "list paired/known Bluetooth devices with connection status"),
   os("bt.toggle", "enable or disable Bluetooth radio (needs admin) — args {enabled:true|false}"),
-  os("system.volume_delta", "turn volume up or down in relative steps (delta, e.g. 10 or -10)"),
-  os("system.volume_mute", "toggle mute"),
-  os("system.volume_get", "read current volume percent"),
-  os("system.volume_set", "set volume to an exact percent (0-100)"),
+  os("system.volume_delta", "change volume by percent delta; args {delta: e.g. 10 or -10}"),
+  os("system.volume_mute", "mute or unmute volume; args {mute?: true|false}"),
+  os("system.volume_get", "read current volume level percent and mute state"),
+  os("system.volume_set", "set exact volume percent; args {pct: 0-100}"),
   os("system.info", "system specs: OS, CPU, RAM, uptime, disk free"),
   os("storage.usage", "disk space used by user folders and free space on the main drive"),
   os("app.list", "list open apps with windows"),
   os("app.open", "open or focus an installed application by name", "auto"),
   os("app.close", "close an application by name", "confirm"),
   os("app.focus", "focus/switch to a running application window"),
+  os("files.drives", "list drives/folders available on this computer with free space"),
   os("files.desktop", "list files and folders on the desktop"),
-  os("files.list", "list the contents of a folder path"),
-  os("files.search", "find files by name across Desktop, Documents, Downloads and the workspace"),
-  os("files.recent", "list recently modified files (days back)"),
-  os("files.read", "read a text file (txt/md/json/csv/log/code)"),
-  os("files.open", "open a file with its default app"),
+  os("files.list", "list the contents of any folder on the system; args {path: 'C:\\\\', 'D:\\\\folder', '~'}"),
+  os("files.search", "find files or folders by name anywhere; args {query, path?} - path scopes search to a folder, omit to search connected drives"),
+  os("files.recent", "list recently modified files (days back); args {days, path?}"),
+  os("files.read", "read any text file or folder on the system; args {path: 'C:\\\\path\\\\file.txt' or folder} - code, config, logs, documents"),
+  os("files.open", "open a file with its default app; args {path}"),
+  os("cursor.get", "where the mouse cursor is on screen and screen size"),
+  os("cursor.move", "move mouse cursor: args {x?,y?} or {position: top-left|top-center|top-right|middle-left|center|middle-right|bottom-left|bottom-center|bottom-right} or {dx?,dy?}"),
+  os("cursor.click", "click mouse cursor: args {x?,y?} or {name: visible control/button text}, {button: left|right, clicks: 1|2}"),
+  os("cursor.scroll", "scroll mouse wheel: args {direction: up|down, amount?: 1-20}"),
+  os("cursor.drag", "drag mouse cursor from (x1,y1) to (x2,y2); args {x1,y1,x2,y2}"),
+  os("screen.look", "see the screen: screenshot + active window + visible UI controls with positions; use for what is on screen, reading the screen, finding a button or link before clicking"),
   {
     name: "media.control",
     desc: "control the active Rooki player: args {action: 'pause'|'resume'|'next'|'previous'} — routes to the in-app media widget when one is open",
@@ -351,22 +447,14 @@ const TOOLS: ToolDef[] = [
     run: async (args) => {
       const loc = String(args.location ?? "").trim();
       const tz = tzFor(loc);
-      const fmt = new Intl.DateTimeFormat("en-GB", {
-        timeZone: tz,
-        hour: "numeric",
-        minute: "2-digit",
-        hour12: true,
-        weekday: "long",
-        day: "numeric",
-        month: "long",
-      });
       const now = new Date();
-      const time = fmt.formatToParts(now).filter((p) => p.type !== "literal").map((p) => p.value).join(" ");
-      return { ok: true, data: { time, tz, location: loc || "here", local: !loc } };
+      const time = new Intl.DateTimeFormat(undefined, { timeZone: tz, hour: "numeric", minute: "2-digit" }).format(now);
+      const date = new Intl.DateTimeFormat(undefined, { timeZone: tz, weekday: "long", day: "numeric", month: "long", year: "numeric" }).format(now);
+      return { ok: true, data: { time: `${time} on ${date}`, tz, location: loc || "here", local: !loc } };
     },
     render: (d) => {
-      const r = d as { time: string; tz: string; location: string };
-      return `it's ${r.time} (${r.location})`;
+      const r = d as { time: string; tz: string; location: string; local?: boolean };
+      return `it's ${r.time}${r.local ? "" : ` in ${r.location}`}`;
     },
   },
   {
@@ -1193,13 +1281,25 @@ const schedTools: ToolDef[] = [
     name: "scheduler.create",
     desc: "schedule a task/reminder. args: title (string), trigger {kind:\"once\"|\"daily\"|\"weekly\", ONE of: inMinutes (relative, e.g. 3), OR dayOffset (0=today,1=tomorrow) + hour + minute, OR at (epoch ms), OR weekday (0-6) + hour + minute; recurring adds weekdays?: [0-6] for weekly}. optional leadMinutes, durationMin?",
     permission: "auto",
-    run: async (args) => {
-      const trig = (args.trigger ?? {}) as Record<string, unknown>;
+    run: async (args, deps) => {
+      let rawTrig: unknown = args.trigger;
+      if (typeof rawTrig === "string") {
+        try { rawTrig = JSON.parse(rawTrig); } catch { rawTrig = undefined; }
+      }
+      /* accept flat args too ({title, hour, minute}) when the model skipped the trigger wrapper */
+      const trig = (rawTrig && typeof rawTrig === "object" ? rawTrig : args) as Record<string, unknown>;
       const kind = trig.kind === "daily" || trig.kind === "weekly" ? trig.kind : "once";
-      const num = (v: unknown) => (isFinite(Number(v)) ? Number(v) : undefined);
-      let at = num(trig.at);
-      if (kind === "once" && !trig.inMinutes && !trig.dayOffset && trig.weekday == null && (!at || at <= Date.now())) {
-        return { ok: false, error: "trigger needs a FUTURE time: inMinutes=N, or dayOffset+hour+minute, or weekday+hour+minute, or future epoch ms at", unsupported: true };
+      const num = (v: unknown) => (v === null || v === undefined || v === "" || !isFinite(Number(v)) ? undefined : Number(v));
+      const at = num(trig.at);
+      const hour = num(trig.hour);
+      /* small models sometimes leave 5 pm as hour 5 — fix explicit "N pm" in the user words */
+      let hour24 = hour;
+      if (hour24 != null && hour24 >= 1 && hour24 <= 11 && deps?.userText) {
+        const pm = new RegExp(`\\b${hour24}\\s*(?:pm|p\\.?m\\.?)\\b`, "i");
+        if (pm.test(deps.userText)) hour24 += 12;
+      }
+      if (kind === "once" && num(trig.inMinutes) == null && num(trig.dayOffset) == null && num(trig.weekday) == null && hour == null && (at == null || at <= Date.now())) {
+        return { ok: false, error: "trigger needs a FUTURE time: inMinutes=N, or hour+minute (today or tomorrow), or dayOffset+hour+minute, or weekday+hour+minute, or future epoch ms at", unsupported: true };
       }
       const { task, conflict } = createTask({
         title: String(args.title ?? "").trim() || "Reminder",
@@ -1210,19 +1310,23 @@ const schedTools: ToolDef[] = [
           inMinutes: kind === "once" ? num(trig.inMinutes) : undefined,
           dayOffset: kind === "once" ? num(trig.dayOffset) : undefined,
           weekday: kind === "once" ? num(trig.weekday) : undefined,
-          hour: trig.hour != null ? Math.max(0, Math.min(23, Number(trig.hour))) : undefined,
-          minute: trig.minute != null ? Math.max(0, Math.min(59, Number(trig.minute))) : undefined,
+          hour: hour24 != null ? Math.max(0, Math.min(23, hour24)) : undefined,
+          minute: num(trig.minute) != null ? Math.max(0, Math.min(59, num(trig.minute)!)) : undefined,
           weekdays: Array.isArray(trig.weekdays) ? trig.weekdays.map(Number).filter((n) => n >= 0 && n <= 6) : undefined,
         },
         leadMinutes: num(args.leadMinutes),
         durationMin: num(args.durationMin),
       });
+      if (!task.nextRunAt || task.nextRunAt <= Date.now()) {
+        cancelTask(task.id);
+        return { ok: false, error: "that time is already in the past — ask for a future time", unsupported: true };
+      }
       window.dispatchEvent(new CustomEvent("rooki-scheduler-open"));
       return {
         ok: true,
         verified: true,
         data: { id: task.id, title: task.title, when: task.nextRunAt, recurrence: task.recurrence ?? null, conflict: conflict ? `overlaps "${conflict.conflictingWith.title}" (${conflict.window})` : null },
-        summary: `"${task.title}" ${task.nextRunAt ? new Date(task.nextRunAt).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : describeTrigger(task.trigger)}${conflict ? ` — NOTE: ${conflict.conflictingWith.title} already occupies around that time` : ""}`,
+        summary: `reminder "${task.title}" set for ${task.nextRunAt ? new Date(task.nextRunAt).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : describeTrigger(task.trigger)}${conflict ? ` - note: ${conflict.conflictingWith.title} already occupies around that time` : ""}`,
       };
     },
     render: (d) => JSON.stringify(d),
@@ -1252,7 +1356,17 @@ const schedTools: ToolDef[] = [
         ok: true,
         data: items.map((t) => ({ id: t.id, title: t.title, when: t.nextRunAt, trigger: describeTrigger(t.trigger), status: t.status })),
         summary: items.length
-          ? items.slice(0, 5).map((t) => `${t.title} — ${describeTrigger(t.trigger)}`).join("; ") + (items.length > 5 ? ` (+${items.length - 5} more)` : "")
+          ? items
+              .slice(0, 5)
+              .map(
+                (t) =>
+                  `"${t.title}" at ${
+                    t.nextRunAt
+                      ? new Date(t.nextRunAt).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
+                      : describeTrigger(t.trigger)
+                  }`
+              )
+              .join("; ") + (items.length > 5 ? ` (+${items.length - 5} more)` : "")
           : "nothing scheduled in that range",
       };
     },
@@ -1288,7 +1402,13 @@ const schedTools: ToolDef[] = [
         ok: true,
         verified: true,
         data: { id: t.id, title: upd?.title, when: upd?.nextRunAt, recurrence: upd?.recurrence ?? null },
-        summary: upd ? `"${upd.title}" now set for ${describeTrigger(upd.trigger)}` : "update failed",
+        summary: upd
+          ? `reminder "${upd.title}" moved to ${
+              upd.nextRunAt
+                ? new Date(upd.nextRunAt).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
+                : describeTrigger(upd.trigger)
+            }`
+          : "update failed",
       };
     },
     render: (d) => JSON.stringify(d),
@@ -1301,7 +1421,7 @@ const schedTools: ToolDef[] = [
       const t = resolveTaskArg(args);
       if (!t) return { ok: false, error: "no matching task found", unsupported: true };
       cancelTask(t.id);
-      return { ok: true, verified: true, summary: `"${t.title}" cancelled` };
+      return { ok: true, verified: true, summary: `cancelled reminder "${t.title}"` };
     },
     render: () => "cancelled",
   },
@@ -1319,20 +1439,48 @@ const schedTools: ToolDef[] = [
   },
   {
     name: "scheduler.snooze",
-    desc: "snooze a reminder by reference. args: taskId OR matchTitle, minutes (default 10) OR until (epoch ms)",
+    desc: "snooze a reminder by reference. args: taskId OR matchTitle (optional — defaults to the reminder that just fired), minutes (default 10) OR until (\"tomorrow\" | \"tonight\" | epoch ms)",
     permission: "auto",
     run: async (args) => {
-      const t = resolveTaskArg(args);
+      const t = resolveSnoozeTarget(args);
       if (!t) return { ok: false, error: "no matching task found", unsupported: true };
       const minutes = isFinite(Number(args.minutes)) && Number(args.minutes) > 0 ? Number(args.minutes) : undefined;
-      const until = isFinite(Number(args.until)) ? Number(args.until) : undefined;
+      let until = isFinite(Number(args.until)) ? Number(args.until) : undefined;
+      if (typeof args.until === "string") {
+        const s = args.until.trim().toLowerCase();
+        const now = new Date();
+        if (s.includes("tomorrow")) {
+          const hadDue = t.nextRunAt ?? t.lastRunAt;
+          const base = new Date(hadDue ?? Date.now());
+          const d = new Date(now);
+          d.setDate(d.getDate() + 1);
+          d.setHours(hadDue ? base.getHours() : 9, hadDue ? base.getMinutes() : 0, 0, 0);
+          until = d.getTime();
+        } else if (s.includes("tonight")) {
+          const d = new Date(now);
+          d.setHours(20, 0, 0, 0);
+          if (d.getTime() <= now.getTime()) d.setDate(d.getDate() + 1);
+          until = d.getTime();
+        }
+      }
       snoozeTask(t.id, { minutes, until });
       const when = until ?? Date.now() + (minutes ?? 10) * 60000;
-      return { ok: true, verified: true, summary: `"${t.title}" snoozed to ${new Date(when).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` };
+      return { ok: true, verified: true, summary: `"${t.title}" snoozed to ${new Date(when).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })}` };
     },
     render: () => "snoozed",
   },
 ];
+
+/* snooze with no name: the reminder that fired within the last 30 min, else the latest active task */
+function resolveSnoozeTarget(args: Record<string, unknown>): ScheduledTask | undefined {
+  if (!args.taskId && !args.matchTitle) {
+    const fired = listTasks({ status: ["completed"], from: Date.now() - 30 * 60000 })
+      .filter((t) => t.lastRunAt && Date.now() - t.lastRunAt <= 30 * 60000 && t.action.type === "reminder")
+      .sort((a, b) => (b.lastRunAt ?? 0) - (a.lastRunAt ?? 0))[0];
+    if (fired) return fired;
+  }
+  return resolveTaskArg(args);
+}
 
 /** Resolve a task from structured args: explicit id, else fuzzy title match
     over active tasks (most recently created first). */
@@ -1436,6 +1584,18 @@ const QUIZ_ANSWER: ToolDef = {
 const friendlyType = (t: string): string =>
   ({ guessing_game: "guessing game", riddle: "riddle", word_game: "word game", trivia: "trivia", story_game: "story", twenty_questions: "20 questions" })[t] ?? t;
 
+const normInteractionType = (v: unknown): string => {
+  const t = String(v ?? "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  const aliases: Record<string, string> = {
+    quiz: "trivia", quiz_game: "trivia", trivia_game: "trivia",
+    guessing: "guessing_game", guess_game: "guessing_game", guessing_games: "guessing_game",
+    "20_questions": "twenty_questions", twenty_question: "twenty_questions",
+    riddle_game: "riddle", riddles: "riddle", word: "word_game", word_games: "word_game",
+    story: "story_game", story_games: "story_game",
+  };
+  return aliases[t] ?? t;
+};
+
 export const INTERACTION_TOOL: ToolDef = {
   name: "interaction.manage",
   desc: "drive an interactive activity across turns (start a new one, continue it, switch type, or end it). types: guessing_game (you pick a secret, user asks yes/no), twenty_questions (user picks the secret, you ask yes/no), riddle, trivia, word_game, story_game. start with {action:start,type,theme?,objective?}; afterwards pass the user's reply with {action:step,reply}; {action:switch,type} changes a running activity; {action:end} stops it.",
@@ -1450,14 +1610,14 @@ export const INTERACTION_TOOL: ToolDef = {
     if (action === "switch") {
       const it = getActiveInteraction();
       if (!it) return { ok: false, error: "no active activity", unsupported: true };
-      const type = String(args.type ?? "").trim() as InteractionType;
+      const type = normInteractionType(args.type) as InteractionType;
       if (!INTERACTION_TYPES.includes(type)) return { ok: false, error: `unknown type "${type}"`, unsupported: true };
-      updateInteraction({ type, objective: String(args.objective ?? it.objective), state: {} });
+      updateInteraction({ type, objective: String(args.objective ?? it.objective), state: {}, history: [], asked: [], round: 1, score: 0 });
       const step = await interactionStep(deps.settings, deps.lang, "");
       return { ok: true, data: { activity: friendlyType(type), switched: true, reply: step?.reply } };
     }
     if (action === "start") {
-      const type = String(args.type ?? "").trim() as InteractionType;
+      const type = normInteractionType(args.type) as InteractionType;
       if (!INTERACTION_TYPES.includes(type)) return { ok: false, error: `unknown type "${type}"`, unsupported: true };
       const theme = String(args.theme ?? "").trim();
       const objective = String(args.objective ?? "").trim();
@@ -1490,11 +1650,110 @@ export const INTERACTION_TOOL: ToolDef = {
   },
 };
 
-export const ALL_TOOLS: ToolDef[] = [...TOOLS, ...quizTools, QUIZ_ANSWER, INTERACTION_TOOL, ...schedTools];
+/* ---------------- interface + image tools ---------------- */
+
+const uiTools: ToolDef[] = [
+  {
+    name: "ui.control",
+    desc: "control app interface tabs/panels: args {action: 'show'|'close'|'toggle', target: 'research'|'images'|'calendar'|'map'|'settings'|'chart'|'media'|'all'} - switch to research/images tab, open calendar/map/settings, close panels",
+    permission: "auto",
+    run: async (args) => {
+      const cmd = parseUiCommand(args);
+      if (!cmd) {
+        const msg = "I couldn't tell which tab or panel to control.";
+        return { ok: false, error: msg, summary: msg, unsupported: true };
+      }
+      if (typeof window === "undefined" || typeof CustomEvent === "undefined") {
+        const msg = "Interface control is only available in the app.";
+        return { ok: false, error: msg, summary: msg, unsupported: true };
+      }
+      const detail: { command: UiCommand; result?: UiResult } = { command: cmd };
+      window.dispatchEvent(new CustomEvent("rooki-ui", { detail }));
+      const r = detail.result;
+      if (!r) {
+        const msg = "I can't control the interface right now.";
+        return { ok: false, error: msg, summary: msg, unsupported: true };
+      }
+      if (!r.ok) {
+        const msg = r.message || r.error || "I couldn't do that.";
+        return { ok: false, error: r.error ?? msg, summary: msg };
+      }
+      return {
+        ok: true,
+        verified: true,
+        data: { action: cmd.action, target: cmd.target, state: r.state },
+        summary: r.message,
+      };
+    },
+    render: (d) => {
+      const r = d as { action?: string; target?: string };
+      return `${r.action ?? "show"} ${r.target ?? ""}`.trim();
+    },
+  },
+  {
+    name: "images.search",
+    desc: "show relevant images/pictures/photos: args {query?: 'topic'} - omit query to show images for the last research result",
+    permission: "auto",
+    run: async (args, deps) => {
+      let q = String(args.query ?? args.q ?? args.topic ?? "").trim();
+      if (/^(?:this|that|it|the result|this result|the research|the research result|the images?)$/i.test(q)) q = "";
+      const last = lastResearchResult();
+      let usingResult = false;
+      if (!q) {
+        if (!last) {
+          const msg = "There's no research result to show images for yet.";
+          return { ok: false, error: msg, summary: msg, unsupported: true };
+        }
+        q = last.topic || "";
+        usingResult = true;
+      }
+      if (!q) {
+        const msg = "Tell me what to show images of.";
+        return { ok: false, error: msg, summary: msg, unsupported: true };
+      }
+      const matchLast =
+        !!last &&
+        (usingResult || String(last.topic ?? "").toLowerCase().includes(q.toLowerCase()));
+      const sourceUrls = matchLast && last ? last.sources.map((s) => s.url).filter(Boolean) : [];
+      const fire = (detail: Record<string, unknown>) => {
+        if (typeof window !== "undefined" && typeof CustomEvent !== "undefined") {
+          window.dispatchEvent(new CustomEvent("rooki-images", { detail }));
+        }
+      };
+      fire({ action: "loading", query: q });
+      let imgs: Awaited<ReturnType<typeof searchImages>>["images"] = [];
+      let links: Awaited<ReturnType<typeof searchImages>>["links"] = [];
+      try {
+        const res = await searchImages(q, sourceUrls);
+        imgs = res.images;
+        links = res.links;
+      } catch {
+        /* empty result handled below */
+      }
+      fire({ action: "set", query: q, images: imgs, links });
+      if (!imgs.length) {
+        const msg = `No images found for ${q}.`;
+        return { ok: false, error: msg, summary: msg, unsupported: true, data: { query: q, count: 0, links: links.length } };
+      }
+      return {
+        ok: true,
+        verified: true,
+        data: { query: q, count: imgs.length, links: links.length },
+        summary: `Showing ${imgs.length} image${imgs.length === 1 ? "" : "s"} for ${q}; ${links.length} image link${links.length === 1 ? "" : "s"} listed in the panel.`,
+      };
+    },
+    render: (d) => {
+      const r = d as { query?: string; count?: number; links?: number };
+      return `showing ${r.count ?? 0} image(s) for ${r.query ?? ""} (${r.links ?? 0} links)`;
+    },
+  },
+];
+
+export const ALL_TOOLS: ToolDef[] = [...TOOLS, ...quizTools, QUIZ_ANSWER, INTERACTION_TOOL, ...schedTools, ...uiTools];
 
 export const toolByName = (name: string): ToolDef | undefined => ALL_TOOLS.find((t) => t.name === name);
 
-export const CATALOG: string = ALL_TOOLS.map((t) => `${t.name} — ${t.desc}`).join("\n");
+export const CATALOG: string = ALL_TOOLS.map((t) => `${t.name} - ${t.desc.split(" - ")[0].slice(0, 110)}`).join("\n");
 
 /* execute + verify; result carries a compact summary for the synthesis call */
 export async function executeTool(
@@ -1511,7 +1770,7 @@ export async function executeTool(
   }
   res.ms = Math.round(performance.now() - t0);
   deps.onTool?.(t.name, res);
-  if (res.ok && res.data !== undefined) {
+  if (res.ok && res.data !== undefined && !res.summary) {
     try {
       res.summary = t.render(res.data);
     } catch {

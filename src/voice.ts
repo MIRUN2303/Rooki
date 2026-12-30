@@ -376,47 +376,75 @@ export function getTtsStatus(): { ready: boolean; voice: string; speed: number; 
 
 let envRaf = 0;
 let currentUtterance: SpeechSynthesisUtterance | null = null;
+const liveUtterances = new Set<SpeechSynthesisUtterance>();
+let speakWatchdog = 0;
+let quietUntilAt = 0;
 
-export function speak(text: string, lang: "en" | "zh", style?: { rate: number; pitch: number }) {
-  stopSpeaking();
-  if (!("speechSynthesis" in window) || !text) return;
-  
-  window.speechSynthesis.resume(); /* un-wedge the engine if it silently stopped */
-  
-  const u = new SpeechSynthesisUtterance(text);
+function clearSpeakWatchdog() {
+  if (speakWatchdog) window.clearTimeout(speakWatchdog);
+  speakWatchdog = 0;
+}
+
+function pickVoice(lang: "en" | "zh") {
   const voices = window.speechSynthesis.getVoices();
-  const v = voices.find((vv) => vv.lang.startsWith(lang === "zh" ? "zh" : "en"));
+  return voices.find((vv) => vv.lang.startsWith(lang === "zh" ? "zh" : "en"));
+}
+
+/* The main reply voice. onEnd fires once, only if this utterance is still the
+   live one (cancel/replace never triggers a stale completion). */
+export function speak(
+  text: string,
+  lang: "en" | "zh",
+  style?: { rate: number; pitch: number },
+  onEnd?: () => void
+): boolean {
+  stopSpeaking();
+  if (!("speechSynthesis" in window) || !text) return false;
+
+  window.speechSynthesis.resume(); /* un-wedge the engine if it silently stopped */
+
+  const u = new SpeechSynthesisUtterance(text);
+  const v = pickVoice(lang);
   if (v) u.voice = v;
   u.rate = style?.rate ?? 1.02;
   u.pitch = style?.pitch ?? 1;
-  
+
   currentUtterance = u;
-  
-  // Track speaking state
+  liveUtterances.add(u);
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    if (!liveUtterances.delete(u)) return; /* cancelled/replaced */
+    if (currentUtterance === u) {
+      currentUtterance = null;
+      clearSpeakWatchdog();
+      stopEnvelope();
+      setState("completed");
+    }
+    /* tail guard so room echo/speaker reverb is never picked up as speech */
+    quietUntilAt = Math.max(quietUntilAt, Date.now() + 450);
+    onEnd?.();
+  };
+
   u.onstart = () => {
+    if (!liveUtterances.has(u)) return;
     setState("speaking");
-    // mark transcription quiet while ROOKI speaks, so the mic doesn't hear its
-    // own voice and answer itself
-    quietUntilAt = Date.now() + 800 + text.length * (lang === "zh" ? 95 : 60);
+    quietUntilAt = Date.now() + 700 + text.length * (lang === "zh" ? 110 : 75);
   };
-  u.onend = () => {
-    setState("completed");
-    stopEnvelope();
-    currentUtterance = null;
-  };
-  u.onerror = () => {
-    setState("completed");
-    stopEnvelope();
-    currentUtterance = null;
-  };
-  
+  u.onend = finish;
+  u.onerror = finish;
+
+  clearSpeakWatchdog();
+  /* Electron can drop onend; the watchdog keeps the turn from hanging. */
+  speakWatchdog = window.setTimeout(finish, Math.max(6000, 3000 + text.length * 140));
   window.speechSynthesis.speak(u);
 
   // Start envelope animation
   const dur = Math.max(1400, text.length * 55);
   const t0 = performance.now();
   const tick = () => {
-    if (!currentUtterance) return; // stopped
+    if (currentUtterance !== u) return;
     const t = (performance.now() - t0) / dur;
     if (t >= 1) {
       audio.level = 0;
@@ -433,6 +461,7 @@ export function speak(text: string, lang: "en" | "zh", style?: { rate: number; p
     envRaf = requestAnimationFrame(tick);
   };
   tick();
+  return true;
 }
 
 function stopEnvelope() {
@@ -442,12 +471,14 @@ function stopEnvelope() {
 }
 
 export function stopSpeaking() {
-  if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+  clearSpeakWatchdog();
+  liveUtterances.clear();
   currentUtterance = null;
   stopEnvelope();
+  quietUntilAt = Math.max(quietUntilAt, Date.now() + 120);
+  if ("speechSynthesis" in window) window.speechSynthesis.cancel();
 }
 
-let quietUntilAt = 0;
 /** while true, the mic layer must NOT auto-transcribe (ROOKI's own queued
     speech or system sounds are audible); the app checks this before firing
     an utterance. */
@@ -455,22 +486,88 @@ export function isTranscriptionQuiet() {
   return Date.now() < quietUntilAt;
 }
 
-/* Speak but DON'T cancel what's already playing — joins the native queue.
+/* Alarm tone for reminders: three two-tone bursts. Keeps the mic quiet so the
+   beeps aren't transcribed as user speech. */
+export function playAlarm() {
+  try {
+    const ac = new AudioContext();
+    const t0 = ac.currentTime + 0.02;
+    const pattern = [880, 1175, 880, 1175, 880, 1175];
+    pattern.forEach((freq, i) => {
+      const osc = ac.createOscillator();
+      const gain = ac.createGain();
+      osc.type = "square";
+      osc.frequency.value = freq;
+      const start = t0 + i * 0.22;
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.exponentialRampToValueAtTime(0.18, start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.18);
+      osc.connect(gain).connect(ac.destination);
+      osc.start(start);
+      osc.stop(start + 0.2);
+    });
+    window.setTimeout(() => ac.close().catch(() => {}), 1800);
+    quietUntilAt = Math.max(quietUntilAt, Date.now() + 1500);
+  } catch {
+    /* audio unavailable */
+  }
+}
+
+/* Speak but DON'T cancel what's already playing - joins the native queue.
    Used for reminders/notifications: they never cut off a reply in progress,
    and any later speak()/stopSpeaking() (e.g. a fresh response) drops them. */
-export function speakQueued(text: string, lang: "en" | "zh") {
-  if (!("speechSynthesis" in window) || !text) return;
-  quietUntilAt = Date.now() + 600 + text.length * (lang === "zh" ? 95 : 60);
+export function speakQueued(text: string, lang: "en" | "zh", onEnd?: () => void) {
+  if (!("speechSynthesis" in window) || !text) {
+    onEnd?.();
+    return;
+  }
   const u = new SpeechSynthesisUtterance(text);
-  const voices = window.speechSynthesis.getVoices();
-  const v = voices.find((vv) => vv.lang.startsWith(lang === "zh" ? "zh" : "en"));
+  const v = pickVoice(lang);
   if (v) u.voice = v;
   u.rate = 1.02;
   u.pitch = 1;
+  liveUtterances.add(u);
+  quietUntilAt = Math.max(quietUntilAt, Date.now() + 600 + text.length * (lang === "zh" ? 110 : 75));
+  let done = false;
+  let wd = 0;
+  const armWatchdog = (ms: number) => {
+    if (wd) window.clearTimeout(wd);
+    wd = window.setTimeout(finish, ms);
+  };
+  const finish = () => {
+    if (done) return;
+    done = true;
+    if (wd) window.clearTimeout(wd);
+    if (!liveUtterances.delete(u)) return;
+    quietUntilAt = Math.max(quietUntilAt, Date.now() + 350);
+    if (!liveUtterances.size && audio.state === "speaking") setState("completed");
+    onEnd?.();
+  };
+  u.onstart = () => {
+    if (!liveUtterances.has(u)) return;
+    quietUntilAt = Math.max(quietUntilAt, Date.now() + 500 + text.length * (lang === "zh" ? 110 : 75));
+    /* the queue wait is over: watchdog now measures this utterance itself */
+    armWatchdog(Math.max(5000, 2500 + text.length * 140));
+  };
+  u.onend = finish;
+  u.onerror = finish;
+  /* covers a queued item that never gets a start event */
+  armWatchdog(Math.max(18000, 9000 + text.length * 140));
   window.speechSynthesis.resume();
   window.speechSynthesis.speak(u);
 }
 
+/** A short user interrupt ("stop") still works; a normal sentence matching
+    what ROOKI is saying is speaker echo, not a user turn. */
+export function looksLikeSpokenEcho(heard: string, spoken: string): boolean {
+  const words = (s: string) => s.toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? [];
+  const hw = words(heard);
+  if (hw.length < 2 || !spoken) return false;
+  const sw = new Set(words(spoken));
+  if (!sw.size) return false;
+  return hw.filter((w) => sw.has(w)).length / hw.length >= 0.6;
+}
+
 export function isSpeaking() {
-  return currentUtterance !== null;
+  return liveUtterances.size > 0;
 }

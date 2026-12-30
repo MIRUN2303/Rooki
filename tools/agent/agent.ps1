@@ -18,13 +18,211 @@ function Fail($msg, $unsupported = $false) {
 # ---------- native interop ----------
 Add-Type -TypeDefinition @"
 using System;
+using System.Text;
 using System.Runtime.InteropServices;
 public static class Native {
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int cmd);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder sb, int max);
+  [DllImport("user32.dll")] public static extern int GetSystemMetrics(int idx);
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  public static void EnableDpiAwareness() {
+    try { if (SetProcessDpiAwarenessContext(new IntPtr(-4))) return; } catch { }
+    try { SetProcessDPIAware(); } catch { }
+  }
+  public static int[] Pos() { POINT p; GetCursorPos(out p); return new int[] { p.X, p.Y }; }
+  public static int[] ScreenSize() { return new int[] { GetSystemMetrics(0), GetSystemMetrics(1) }; }
+  public static string ForegroundTitle() { var sb = new StringBuilder(512); GetWindowText(GetForegroundWindow(), sb, 512); return sb.ToString(); }
 }
 "@
+[Native]::EnableDpiAwareness()
+
+$script:HasDrawing = $false
+try { Add-Type -AssemblyName System.Windows.Forms, System.Drawing -ErrorAction Stop; $script:HasDrawing = $true } catch { }
+$script:HasUia = $false
+try { Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes -ErrorAction Stop; $script:HasUia = $true } catch { }
+
+function Arg-Value($a, [string[]]$keys) {
+  foreach ($k in $keys) {
+    $p = $a.PSObject.Properties[$k]
+    if ($null -ne $p -and $null -ne $p.Value -and "$($p.Value)".Trim() -ne '') { return $p.Value }
+  }
+  return $null
+}
+function Arg-Int($a, [string[]]$keys) {
+  $v = Arg-Value $a $keys
+  if ($null -eq $v) { return $null }
+  try {
+    $n = [double]("$v").Trim()
+    if ([double]::IsNaN($n) -or [double]::IsInfinity($n)) { return $null }
+    return [int][Math]::Round($n)
+  } catch { return $null }
+}
+function Clamp-Val([int]$v, [int]$lo, [int]$hi) {
+  return [Math]::Max($lo, [Math]::Min($hi, $v))
+}
+function Get-NamedPosition([string]$name, [int]$w, [int]$h) {
+  $k = ($name.ToLower() -replace '[\s_]+', '-').Trim('-') -replace 'centre', 'center'
+  switch ($k) {
+    'top-left' { return @(0, 0) }
+    'top-center' { return @([int]($w / 2), 0) }
+    'top-right' { return @($w - 1, 0) }
+    'middle-left' { return @(0, [int]($h / 2)) }
+    'center' { return @([int]($w / 2), [int]($h / 2)) }
+    'middle-right' { return @($w - 1, [int]($h / 2)) }
+    'bottom-left' { return @(0, $h - 1) }
+    'bottom-center' { return @([int]($w / 2), $h - 1) }
+    'bottom-right' { return @($w - 1, $h - 1) }
+    default { return $null }
+  }
+}
+function Invoke-MouseButton([string]$button, [int]$clicks) {
+  $down = 0x0002; $up = 0x0004
+  if ($button -eq 'right') { $down = 0x0008; $up = 0x0010 }
+  elseif ($button -eq 'middle') { $down = 0x0020; $up = 0x0040 }
+  $n = Clamp-Val $clicks 1 3
+  for ($i = 0; $i -lt $n; $i++) {
+    [Native]::mouse_event([uint32]$down, 0, 0, [BitConverter]::ToUInt32([BitConverter]::GetBytes([int]0), 0), [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 30
+    [Native]::mouse_event([uint32]$up, 0, 0, [BitConverter]::ToUInt32([BitConverter]::GetBytes([int]0), 0), [UIntPtr]::Zero)
+    if ($i -lt $n - 1) { Start-Sleep -Milliseconds 80 }
+  }
+  return $n
+}
+function Get-UiElements([int]$max = 240) {
+  $out = New-Object System.Collections.ArrayList
+  if (-not $script:HasUia) { return $out }
+  $seen = New-Object 'System.Collections.Generic.HashSet[string]'
+  $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+  $sz = [Native]::ScreenSize(); $sw = [int]$sz[0]; $sh = [int]$sz[1]
+  $roots = New-Object System.Collections.ArrayList
+  $fgHandle = [IntPtr]::Zero
+  try {
+    $fgHandle = [Native]::GetForegroundWindow()
+    if ($fgHandle -ne [IntPtr]::Zero) {
+      $el = [System.Windows.Automation.AutomationElement]::FromHandle($fgHandle)
+      if ($el) { [void]$roots.Add($el) }
+    }
+  } catch { }
+  try {
+    $root = [System.Windows.Automation.AutomationElement]::RootElement
+    if ($root) {
+      $tops = $root.FindAll(
+        [System.Windows.Automation.TreeScope]::Children,
+        [System.Windows.Automation.Condition]::TrueCondition
+      )
+      foreach ($t in $tops) {
+        try {
+          if ($roots.Count -ge 8) { break }
+          if ($t.Current.IsOffscreen) { continue }
+          $tr = $t.Current.BoundingRectangle
+          if ($tr.Width -lt 8 -or $tr.Height -lt 8) { continue }
+          if ($tr.X -gt $sw -or $tr.Y -gt $sh -or ($tr.X + $tr.Width) -lt 0 -or ($tr.Y + $tr.Height) -lt 0) { continue }
+          $dup = $false
+          foreach ($e in $roots) {
+            try { if ($e.Current.NativeWindowHandle -eq $t.Current.NativeWindowHandle) { $dup = $true; break } } catch { }
+          }
+          if (-not $dup) { [void]$roots.Add($t) }
+        } catch { }
+      }
+    }
+  } catch { }
+  $visited = 0
+  foreach ($start in $roots) {
+    if ($out.Count -ge $max) { break }
+    $queue = New-Object System.Collections.Queue
+    $queue.Enqueue($start)
+    $rootVisited = 0
+    while ($queue.Count -gt 0 -and $rootVisited -lt 1100 -and $visited -lt 3200 -and $out.Count -lt $max) {
+      $node = $queue.Dequeue(); $rootVisited++; $visited++
+      try {
+        $cur = $node.Current
+        $r = $cur.BoundingRectangle
+        if (-not $cur.IsOffscreen -and $r.Width -gt 0 -and $r.Height -gt 0) {
+          $name = ("$($cur.Name)" -replace '[\x00-\x1F\x7F]+', ' ' -replace '\s+', ' ').Trim()
+          if ($name.Length -gt 120) { $name = $name.Substring(0, 120) }
+          $type = "$($cur.ControlType.ProgrammaticName)" -replace '^ControlType\.', ''
+          if ($name -and $type -ne 'ToolTip' -and $name -notmatch '^(System\.|Desktop|Program Manager)$') {
+            $cx = [int]($r.X + $r.Width / 2); $cy = [int]($r.Y + $r.Height / 2)
+            if ($cx -ge 0 -and $cy -ge 0 -and $cx -lt $sw -and $cy -lt $sh) {
+              $key = "$name|$type|$([int]$r.X)|$([int]$r.Y)|$([int]$r.Width)|$([int]$r.Height)"
+              if ($seen.Add($key)) {
+                [void]$out.Add([ordered]@{ name = $name; type = $type; x = $cx; y = $cy; w = [int]$r.Width; h = [int]$r.Height })
+              }
+            }
+          }
+        }
+        $c = $walker.GetFirstChild($node)
+        while ($c) { $queue.Enqueue($c); $c = $walker.GetNextSibling($c) }
+      } catch { }
+    }
+  }
+  return $out
+}
+function Find-UiElement([string]$query) {
+  $q0 = ($query.ToLower() -replace '[^\p{L}\p{N}]+', ' ').Trim()
+  if (-not $q0) { return $null }
+  $filler = @('option', 'options', 'choice', 'choices', 'button', 'buttons', 'link', 'tab', 'item', 'menu', 'field', 'the', 'a', 'an', 'on', 'my', 'screen', 'please', 'click', 'select', 'choose', 'pick', 'press', 'this', 'that')
+  $q = (@($q0 -split '\s+' | Where-Object { $_ -and $filler -notcontains $_ }) -join ' ').Trim()
+  if (-not $q) { $q = $q0 }
+  $qt = @($q -split '\s+' | Where-Object { $_.Length -gt 0 })
+  $els = @(Get-UiElements 260)
+  $best = $null; $bestScore = 0
+  $interactive = @('Button','RadioButton','CheckBox','ListItem','MenuItem','TabItem','ComboBox','SplitButton','TreeItem','Hyperlink','Edit','DataItem')
+  foreach ($e in $els) {
+    $n = ($e.name.ToLower() -replace '[^\p{L}\p{N}]+', ' ').Trim()
+    if (-not $n) { continue }
+    $score = 0
+    if ($n -eq $q) { $score = 120 }
+    elseif ($n.StartsWith($q)) { $score = 95 }
+    elseif ($n.Contains($q)) { $score = 75 }
+    elseif ($q.Contains($n) -and $n.Length -ge 2) { $score = 55 }
+    else {
+      $nt = @($n -split '\s+' | Where-Object { $_.Length -gt 0 })
+      $hits = @($qt | Where-Object { $nt -contains $_ }).Count
+      if ($hits -gt 0) { $score = 25 + [int](45 * $hits / [Math]::Max($qt.Count, 1)) }
+    }
+    if ($score -gt 0) {
+      if ($interactive -contains "$($e.type)") { $score += 25 }
+      if ($n -eq $q) { $score += 15 }
+      if ($score -gt $bestScore) { $bestScore = $score; $best = $e }
+    }
+  }
+  if ($bestScore -lt 20 -or $null -eq $best) { return $null }
+  return @{ element = $best; score = $bestScore }
+}
+function Get-CaptureJpeg {
+  if (-not $script:HasDrawing) { return $null }
+  try {
+    $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+    $maxW = 1024
+    if ($bounds.Width -gt $maxW) {
+      $nh = [int]($bounds.Height * $maxW / $bounds.Width)
+      $small = New-Object System.Drawing.Bitmap $maxW, $nh
+      $g2 = [System.Drawing.Graphics]::FromImage($small)
+      $g2.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+      $g2.DrawImage($bmp, 0, 0, $maxW, $nh)
+      $g2.Dispose(); $g.Dispose(); $bmp.Dispose()
+      $bmp = $small; $g = $null
+    }
+    $ms = New-Object System.IO.MemoryStream
+    $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+    $bytes = $ms.ToArray()
+    if ($null -ne $g) { $g.Dispose() }
+    $bmp.Dispose(); $ms.Dispose()
+    return "data:image/jpeg;base64," + [Convert]::ToBase64String($bytes)
+  } catch { return $null }
+}
 
 # ---------- volume (Core Audio, pure C# helper) ----------
 # ---------- volume ----------
@@ -47,6 +245,94 @@ function Test-SafePath($p) {
     return $full.StartsWith($user, [StringComparison]::OrdinalIgnoreCase) -or
            $full.StartsWith($ws, [StringComparison]::OrdinalIgnoreCase)
   } catch { return $false }
+}
+# Read-only file tools may inspect any readable path on the machine. Resolve
+# ~ and %ENV% and normalize drive roots ("C:" -> "C:\\") before IO.
+function Resolve-FullPath($p) {
+  if ($null -eq $p) { return $null }
+  $s = "$p".Trim().Trim('"').Trim("'")
+  if (-not $s) { return $null }
+  if ($s -eq '~') { $s = $env:USERPROFILE }
+  elseif ($s.StartsWith('~\') -or $s.StartsWith('~/')) { $s = Join-Path $env:USERPROFILE $s.Substring(2) }
+  $s = [Environment]::ExpandEnvironmentVariables($s)
+  if ($s -match '^[A-Za-z]:$') { $s = $s + '\' }
+  try { return [IO.Path]::GetFullPath($s) } catch { return $null }
+}
+function Search-Files($roots, $pattern, $max = 25, $maxDepth = 5, $excludeNames = $null, [int]$budgetMs = 9000) {
+  $results = New-Object System.Collections.ArrayList
+  $queue = New-Object System.Collections.Queue
+  foreach ($r in $roots) { $queue.Enqueue(@($r, 0)) }
+  $visited = 0
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  while ($queue.Count -gt 0 -and $results.Count -lt $max -and $sw.ElapsedMilliseconds -lt $budgetMs) {
+    $node = $queue.Dequeue()
+    $dir = $node[0]; $depth = [int]$node[1]
+    $entries = $null
+    try { $entries = [IO.Directory]::GetFileSystemEntries($dir) } catch { continue }
+    foreach ($e in $entries) {
+      $visited++
+      $name = [IO.Path]::GetFileName($e)
+      if ($name -like $pattern) {
+        [void]$results.Add($e)
+        if ($results.Count -ge $max) { break }
+      }
+    }
+    if ($depth -lt $maxDepth -and $results.Count -lt $max -and $sw.ElapsedMilliseconds -lt $budgetMs) {
+      foreach ($e in $entries) {
+        try {
+          if (([IO.File]::GetAttributes($e) -band [IO.FileAttributes]::Directory) -ne 0) {
+            $name = [IO.Path]::GetFileName($e)
+            if ($excludeNames -and $name -match $excludeNames) { continue }
+            $queue.Enqueue(@($e, $depth + 1))
+          }
+        } catch { }
+      }
+    }
+  }
+  return $results
+}
+function Get-DirItems($p, [int]$max = 300) {
+  $all = @(Get-ChildItem -LiteralPath $p -Force -ErrorAction Stop | Sort-Object { -not $_.PSIsContainer }, Name)
+  $items = @($all | Select-Object -First $max | ForEach-Object { Get-FileEntry $_ })
+  return @{ total = $all.Count; items = $items }
+}
+function Read-TextFile($p) {
+  $fi = Get-Item -LiteralPath $p -Force -ErrorAction Stop
+  if ($fi.PSIsContainer) { return $null }
+  if ($fi.Length -eq 0) { return [ordered]@{ content = ""; size = 0; truncated = $false; encoding = "utf8" } }
+  $maxBytes = 24000
+  $take = [int][Math]::Min([long]$fi.Length, [long]$maxBytes)
+  $fs = [IO.File]::Open($p, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+  try {
+    $buf = New-Object byte[] $take
+    $read = $fs.Read($buf, 0, $take)
+  } finally { $fs.Dispose() }
+  if ($read -le 0) { return [ordered]@{ content = ""; size = $fi.Length; truncated = $false; encoding = "utf8" } }
+  $enc = "utf8"
+  $skip = 0
+  if ($read -ge 2 -and $buf[0] -eq 0xFF -and $buf[1] -eq 0xFE) { $enc = "utf16le"; $skip = 2 }
+  elseif ($read -ge 2 -and $buf[0] -eq 0xFE -and $buf[1] -eq 0xFF) { $enc = "utf16be"; $skip = 2 }
+  elseif ($read -ge 3 -and $buf[0] -eq 0xEF -and $buf[1] -eq 0xBB -and $buf[2] -eq 0xBF) { $skip = 3 }
+  $slice = if ($skip -gt 0) { $buf[$skip..($read - 1)] } else { $buf[0..($read - 1)] }
+  $nul = 0; $ctrl = 0
+  if ($enc -eq "utf8") {
+    foreach ($b in $slice) {
+      if ($b -eq 0) { $nul++ }
+      elseif ($b -lt 9 -or ($b -gt 13 -and $b -lt 32)) { $ctrl++ }
+    }
+  }
+  if ($enc -eq "utf8" -and ($nul -gt 0 -or ($slice.Count -gt 0 -and ($ctrl / $slice.Count) -gt 0.05))) {
+    return [ordered]@{ binary = $true; size = $fi.Length; content = ""; truncated = $false; encoding = "binary" }
+  }
+  $text = if ($enc -eq "utf16le") { [Text.Encoding]::Unicode.GetString([byte[]]$slice) }
+          elseif ($enc -eq "utf16be") { [Text.Encoding]::BigEndianUnicode.GetString([byte[]]$slice) }
+          else { [Text.Encoding]::UTF8.GetString([byte[]]$slice) }
+  $truncated = ([long]$fi.Length -gt [long]$read)
+  if ($truncated) {
+    $cut = $text.LastIndexOf("`n")
+    if ($cut -gt [int]($text.Length * 0.6)) { $text = $text.Substring(0, $cut) }
+  }
+  return [ordered]@{ content = $text; size = $fi.Length; truncated = $truncated; encoding = $enc }
 }
 $SearchRoots = @(
   (Join-Path $env:USERPROFILE "Desktop"),
@@ -81,6 +367,8 @@ interface IAudioEndpointVolume {
     int GetMasterVolumeLevelScalar(out float level);
     int SetChannelVolumeLevel(uint ch, float db, Guid ctx);
     int SetChannelVolumeLevelScalar(uint ch, float level, Guid ctx);
+    int GetChannelVolumeLevel(uint ch, out float db);
+    int GetChannelVolumeLevelScalar(uint ch, out float level);
     int SetMute([MarshalAs(UnmanagedType.Bool)] bool mute, Guid ctx);
     int GetMute([MarshalAs(UnmanagedType.Bool)] out bool mute);
 }
@@ -108,6 +396,17 @@ public static class RookiCoreAudio {
 "@ -ErrorAction Stop } catch { }
 }
 function Test-CoreAudio { return ("RookiCoreAudio" -as [type]) -ne $null }
+function Get-PercentArg($a) {
+  $raw = $null
+  foreach ($k in @('pct', 'value', 'percent', 'percentage', 'level')) {
+    $prop = $a.PSObject.Properties[$k]
+    if ($null -ne $prop -and $null -ne $prop.Value -and "$($prop.Value)".Trim() -ne '') { $raw = $prop.Value; break }
+  }
+  if ($null -eq $raw) { return $null }
+  try { $n = [double]("$raw".Trim()) } catch { return $null }
+  if ([double]::IsNaN($n) -or [double]::IsInfinity($n)) { return $null }
+  return [Math]::Max(0, [Math]::Min(100, $n))
+}
 
 switch ($tool) {
   "system.volume_get" {
@@ -118,15 +417,33 @@ switch ($tool) {
   }
   "system.volume_set" {
     if (Test-CoreAudio) {
+      $pct = Get-PercentArg $args_
+      if ($null -eq $pct) { Fail "volume percent (0-100) is required" $false }
       try {
-        $pct = [Math]::Max(0, [Math]::Min(100, [double]$args_.pct))
-        [RookiCoreAudio]::Set($pct)
+        [RookiCoreAudio]::Set([double]$pct)
         Start-Sleep -Milliseconds 150
-        Out-J ([ordered]@{ ok = $true; data = [ordered]@{ volume = [RookiCoreAudio]::Get() }; verified = $true })
+        $got = [RookiCoreAudio]::Get()
+        $ok = [Math]::Abs($got - $pct) -le 2
+        Out-J ([ordered]@{ ok = $ok; data = [ordered]@{ volume = $got; requested = $pct }; verified = $ok; error = if ($ok) { $null } else { "system reports $got% instead of $pct%" } })
       } catch { Fail "Core Audio set failed: $_" $false }
     } else { Fail "exact volume cannot be set on this system (Core Audio interop unavailable)" $true }
   }
   "system.volume_delta" {
+    if (Test-CoreAudio) {
+      try {
+        $delta = [double]$args_.delta
+        if ([double]::IsNaN($delta) -or [double]::IsInfinity($delta) -or $delta -eq 0) { throw "bad delta" }
+        try {
+          $cur = [RookiCoreAudio]::Get()
+          $target = [Math]::Max(0, [Math]::Min(100, $cur + $delta))
+          [RookiCoreAudio]::Set([double]$target)
+          Start-Sleep -Milliseconds 150
+          $got = [RookiCoreAudio]::Get()
+          $ok = [Math]::Abs($got - $target) -le 2
+          Out-J ([ordered]@{ ok = $ok; data = [ordered]@{ volume = $got }; verified = $ok; error = if ($ok) { $null } else { "system reports $got%" } })
+        } catch { }
+      } catch { Fail "delta is required" $false }
+    }
     $steps = [Math]::Min(20, [Math]::Max(1, [Math]::Abs([int]$args_.delta)))
     $vk = if ([int]$args_.delta -gt 0) { 0xAF } else { 0xAE }
     for ($i = 0; $i -lt $steps; $i++) {
@@ -134,15 +451,18 @@ switch ($tool) {
       [Native]::keybd_event([byte]$vk, 0, 2, [UIntPtr]::Zero)
       Start-Sleep -Milliseconds 60
     }
-    Out-J ([ordered]@{ ok = $true; data = [ordered]@{ applied = $steps; note = "relative steps; exact level cannot be read back on this system" } })
+    Out-J ([ordered]@{ ok = $true; data = [ordered]@{ applied = $steps; note = "relative steps; exact level may not match on this system" } })
   }
   "system.volume_mute" {
     if (Test-CoreAudio) {
       try {
-        $muteArg = $args_.mute
-        if ($null -eq $muteArg) { throw "toggle-only" }
-        [RookiCoreAudio]::SetMute([bool]$muteArg)
-        Out-J ([ordered]@{ ok = $true; data = [ordered]@{ muted = [bool]$muteArg }; verified = $true })
+        $cur = [RookiCoreAudio]::Muted()
+        $want = if ($null -eq $args_.mute) { -not $cur } else { [bool]$args_.mute }
+        [RookiCoreAudio]::SetMute($want)
+        Start-Sleep -Milliseconds 100
+        $now = [RookiCoreAudio]::Muted()
+        $ok = ($now -eq $want)
+        Out-J ([ordered]@{ ok = $ok; data = [ordered]@{ muted = $now }; verified = $ok; error = if ($ok) { $null } else { "mute state did not change" } })
       } catch {
         [Native]::keybd_event(0xAD, 0, 0, [UIntPtr]::Zero)
         [Native]::keybd_event(0xAD, 0, 2, [UIntPtr]::Zero)
@@ -153,7 +473,8 @@ switch ($tool) {
       [Native]::keybd_event(0xAD, 0, 2, [UIntPtr]::Zero)
       Out-J ([ordered]@{ ok = $true; data = [ordered]@{ action = "volume mute toggle key sent" } })
     }
-  }  "system.brightness_get" {
+  }
+  "system.brightness_get" {
     try {
       $b = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness -ErrorAction Stop
       Out-J ([ordered]@{ ok = $true; data = [ordered]@{ brightness = $b.CurrentBrightness } })
@@ -161,12 +482,14 @@ switch ($tool) {
   }
   "system.brightness_set" {
     try {
-      $pct = [Math]::Min(100, [Math]::Max(0, [int]$args_.pct))
+      $pct = Get-PercentArg $args_
+      if ($null -eq $pct) { Fail "brightness percent (0-100) is required" $false }
       $m = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods -ErrorAction Stop
-      Invoke-CimMethod -InputObject $m -MethodName WmiSetBrightness -Arguments @{ Timeout = 0; Brightness = $pct }
+      Invoke-CimMethod -InputObject $m -MethodName WmiSetBrightness -Arguments @{ Timeout = 0; Brightness = [int]$pct }
       Start-Sleep -Milliseconds 300
       $b = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness
-      Out-J ([ordered]@{ ok = $true; data = [ordered]@{ brightness = $b.CurrentBrightness }; verified = ([Math]::Abs($b.CurrentBrightness - $pct) -le 5) })
+      $ok = ([Math]::Abs($b.CurrentBrightness - $pct) -le 5)
+      Out-J ([ordered]@{ ok = $ok; data = [ordered]@{ brightness = $b.CurrentBrightness; requested = $pct }; verified = $ok; error = if ($ok) { $null } else { "display reports $($b.CurrentBrightness)% instead of $pct%" } })
     } catch { Fail "brightness not supported on this display" $true }
   }
   "wifi.status" {
@@ -303,31 +626,56 @@ switch ($tool) {
   }
   "files.desktop" {
     $p = Join-Path $env:USERPROFILE "Desktop"
-    $items = Get-ChildItem $p -ErrorAction SilentlyContinue | Sort-Object { -not $_.PSIsContainer }, Name | ForEach-Object { Get-FileEntry $_ }
-    Out-J ([ordered]@{ ok = $true; data = [ordered]@{ path = $p; items = @($items) } })
+    try { $r = Get-DirItems $p 300 } catch { Fail "cannot list desktop: $($_.Exception.Message)" $false }
+    Out-J ([ordered]@{ ok = $true; data = [ordered]@{ path = $p; items = @($r.items); total = $r.total; truncated = ($r.total -gt $r.items.Count) } })
+  }
+  "files.drives" {
+    $drives = @([IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady -and $_.DriveType -ne 'NoRootDirectory' } | ForEach-Object {
+      $gb = [Math]::Round($_.TotalSize / 1GB, 1)
+      $free = [Math]::Round($_.AvailableFreeSpace / 1GB, 1)
+      [ordered]@{ name = $_.Name; root = if ($_.Name -match '^[A-Za-z]:$') { $_.Name + '\' } else { $_.Name }; label = $_.VolumeLabel; type = "$($_.DriveType)"; totalGB = $gb; freeGB = $free }
+    })
+    Out-J ([ordered]@{ ok = $true; data = [ordered]@{ drives = @($drives) } })
   }
   "files.list" {
-    $p = "$($args_.path)"
-    if (-not (Test-SafePath $p)) { Fail "path outside allowed areas" $false }
-    if (-not (Test-Path $p)) { Fail "path not found: $p" $false }
-    $items = Get-ChildItem $p -ErrorAction SilentlyContinue | Sort-Object { -not $_.PSIsContainer }, Name | ForEach-Object { Get-FileEntry $_ }
-    Out-J ([ordered]@{ ok = $true; data = [ordered]@{ path = $p; items = @($items) } })
+    $p = Resolve-FullPath (Arg-Value $args_ @('path', 'folder', 'dir', 'directory'))
+    if (-not $p) { Fail "needs a folder path (for example C:\\Users\\name\\Documents)" $false }
+    if (-not (Test-Path -LiteralPath $p)) { Fail "path not found: $p" $false }
+    if (-not (Test-Path -LiteralPath $p -PathType Container)) { Fail "'$p' is a file, not a folder - use files.read to read it" $false }
+    try { $r = Get-DirItems $p 500 } catch { Fail "cannot list '$p': $($_.Exception.Message)" $false }
+    Out-J ([ordered]@{ ok = $true; data = [ordered]@{ path = $p; items = @($r.items); total = $r.total; truncated = ($r.total -gt $r.items.Count) } })
   }
   "files.search" {
-    $q = "$($args_.query)".Trim()
-    $hits = foreach ($r in $SearchRoots) {
-      Get-ChildItem $r -Recurse -ErrorAction SilentlyContinue -Force |
-        Where-Object { $_.FullName -notmatch '\\(node_modules|\.git|\.venv|venv|AppData)\\' -and $_.Name -like "*$q*" } |
-        Select-Object -First 40
+    $q = "$(Arg-Value $args_ @('query', 'name', 'pattern', 'q'))".Trim()
+    if (-not $q) { Fail "search query required (file or folder name)" $false }
+    $rootArg = Arg-Value $args_ @('path', 'folder', 'dir', 'directory')
+    $roots = @()
+    $depth = 5
+    if ($rootArg) {
+      $rp = Resolve-FullPath $rootArg
+      if (-not $rp -or -not (Test-Path -LiteralPath $rp)) { Fail "path not found: $rootArg" $false }
+      $roots = @($rp)
+      $depth = 12
+    } else {
+      $roots = @([IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady -and ($_.DriveType -eq 'Fixed' -or $_.DriveType -eq 'Removable') } | ForEach-Object {
+        if ($_.Name -match '^[A-Za-z]:$') { $_.Name + '\' } else { $_.Name }
+      })
     }
-    $items = $hits | Sort-Object LastWriteTime -Descending | Select-Object -First 12 | ForEach-Object { Get-FileEntry $_ }
-    Out-J ([ordered]@{ ok = $true; data = [ordered]@{ query = $q; hits = @($items) } })
+    $pat = "*" + [Management.Automation.WildcardPattern]::Escape($q) + "*"
+    $exclude = '^(Windows|Program Files|Program Files \(x86\)|ProgramData|AppData|node_modules|\.git|\.venv|venv|\$Recycle\.Bin|System Volume Information)$'
+    $hits = Search-Files $roots $pat 25 $depth $(if ($rootArg) { $null } else { $exclude })
+    $items = @($hits | Select-Object -First 25 | ForEach-Object {
+      try { Get-FileEntry (Get-Item -LiteralPath $_ -Force -ErrorAction Stop) } catch { $null }
+    } | Where-Object { $null -ne $_ })
+    Out-J ([ordered]@{ ok = $true; data = [ordered]@{ query = $q; hits = $items; count = $items.Count; roots = $roots; scoped = [bool]$rootArg } })
   }
   "files.recent" {
     $days = [Math]::Min(30, [Math]::Max(0, [int]$args_.days))
     $since = (Get-Date).AddDays(-$days)
-    $hits = foreach ($r in $SearchRoots) {
-      Get-ChildItem $r -Recurse -File -ErrorAction SilentlyContinue -Force |
+    $rootArg = Arg-Value $args_ @('path', 'folder', 'dir', 'directory')
+    $roots = if ($rootArg) { $rp = Resolve-FullPath $rootArg; if (-not $rp -or -not (Test-Path -LiteralPath $rp)) { Fail "path not found: $rootArg" $false }; @($rp) } else { $SearchRoots }
+    $hits = foreach ($r in $roots) {
+      Get-ChildItem -LiteralPath $r -Recurse -File -ErrorAction SilentlyContinue -Force |
         Where-Object { $_.FullName -notmatch '\\(node_modules|\.git|\.venv|venv|AppData)\\' -and $_.LastWriteTime -gt $since } |
         Select-Object -First 60
     }
@@ -335,15 +683,18 @@ switch ($tool) {
     Out-J ([ordered]@{ ok = $true; data = [ordered]@{ days = $days; files = @($items) } })
   }
   "files.read" {
-    $p = "$($args_.path)"
-    if (-not (Test-SafePath $p)) { Fail "path outside allowed areas" $false }
-    if (-not (Test-Path $p)) { Fail "path not found: $p" $false }
-    $ext = [IO.Path]::GetExtension($p).ToLower()
-    if ($ext -notin @(".txt", ".md", ".json", ".csv", ".log", ".ps1", ".ts", ".tsx", ".js", ".mjs", ".py", ".html", ".css", ".xml", ".yaml", ".yml", ".ini", ".cfg")) { Fail "cannot read $ext files" $true }
-    $text = Get-Content $p -Raw -ErrorAction SilentlyContinue
-    if (-not $text) { Fail "could not read file (binary or locked)" $false }
-    $text = $text.Substring(0, [Math]::Min(4000, $text.Length))
-    Out-J ([ordered]@{ ok = $true; data = [ordered]@{ path = $p; content = $text; truncated = ((Get-Item $p).Length -gt 4000) } })
+    $p = Resolve-FullPath (Arg-Value $args_ @('path', 'file', 'folder', 'dir'))
+    if (-not $p) { Fail "needs a file or folder path" $false }
+    if (-not (Test-Path -LiteralPath $p)) { Fail "path not found: $p" $false }
+    if (Test-Path -LiteralPath $p -PathType Container) {
+      try { $r = Get-DirItems $p 500 } catch { Fail "cannot list '$p': $($_.Exception.Message)" $false }
+      Out-J ([ordered]@{ ok = $true; data = [ordered]@{ path = $p; isDirectory = $true; items = @($r.items); total = $r.total; truncated = ($r.total -gt $r.items.Count) } })
+    }
+    try { $info = Read-TextFile $p } catch { Fail "could not read '$p': $($_.Exception.Message)" $false }
+    if ($null -eq $info) { Fail "'$p' is not a readable file" $false }
+    if ($info.binary) { Fail "'$p' is a binary file ($([Math]::Round($info.size / 1KB, 1)) KB) - cannot read it as text" $false }
+    $out = [ordered]@{ path = $p; content = "$($info.content)"; size = $info.size; truncated = [bool]$info.truncated; encoding = $info.encoding }
+    Out-J ([ordered]@{ ok = $true; data = $out })
   }
   "files.open" {
     $p = "$($args_.path)"
@@ -381,6 +732,135 @@ switch ($tool) {
       Start-Process $url
       Out-J ([ordered]@{ ok = $true; data = [ordered]@{ action = "opened"; browser = "default"; url = $url } })
     }
+  }
+  "cursor.get" {
+    $p = [Native]::Pos()
+    $sz = [Native]::ScreenSize()
+    Out-J ([ordered]@{ ok = $true; data = [ordered]@{ x = [int]$p[0]; y = [int]$p[1]; width = [int]$sz[0]; height = [int]$sz[1] }; verified = $true })
+  }
+  "cursor.move" {
+    $sz = [Native]::ScreenSize(); $w = [int]$sz[0]; $h = [int]$sz[1]
+    $targetX = $null; $targetY = $null
+    $posName = Arg-Value $args_ @('position', 'pos', 'where', 'place')
+    if ($posName) {
+      $pt = Get-NamedPosition "$posName" $w $h
+      if ($null -eq $pt) { Fail "unknown cursor position: $posName" $false }
+      $targetX = [int]$pt[0]; $targetY = [int]$pt[1]
+    } else {
+      $dx = Arg-Int $args_ @('dx', 'deltaX', 'x_delta')
+      $dy = Arg-Int $args_ @('dy', 'deltaY', 'y_delta')
+      $cur = [Native]::Pos()
+      if ($null -ne $dx -or $null -ne $dy) {
+        $targetX = [int]$cur[0] + $(if ($null -ne $dx) { [int]$dx } else { 0 })
+        $targetY = [int]$cur[1] + $(if ($null -ne $dy) { [int]$dy } else { 0 })
+      } else {
+        $ax = Arg-Int $args_ @('x', 'left')
+        $ay = Arg-Int $args_ @('y', 'top')
+        if ($null -eq $ax -and $null -eq $ay) { Fail "cursor move needs x,y or position or dx,dy" $false }
+        $targetX = $(if ($null -ne $ax) { [int]$ax } else { [int]$cur[0] })
+        $targetY = $(if ($null -ne $ay) { [int]$ay } else { [int]$cur[1] })
+      }
+    }
+    $tx = Clamp-Val $targetX 0 ($w - 1)
+    $ty = Clamp-Val $targetY 0 ($h - 1)
+    [void][Native]::SetCursorPos($tx, $ty)
+    Start-Sleep -Milliseconds 60
+    $got = [Native]::Pos()
+    $gx = [int]$got[0]; $gy = [int]$got[1]
+    $ok = ([Math]::Abs($gx - $tx) -le 2 -and [Math]::Abs($gy - $ty) -le 2)
+    Out-J ([ordered]@{ ok = $ok; data = [ordered]@{ x = $gx; y = $gy; targetX = $tx; targetY = $ty; width = $w; height = $h }; verified = $ok; error = if ($ok) { $null } else { "cursor stopped at ($gx,$gy) instead of ($tx,$ty)" } })
+  }
+  "cursor.click" {
+    $sz = [Native]::ScreenSize(); $w = [int]$sz[0]; $h = [int]$sz[1]
+    $name = Arg-Value $args_ @('name', 'text', 'label', 'element', 'description', 'target')
+    $cx = $null; $cy = $null; $matched = $null; $matchedType = $null
+    if ($name) {
+      $m = Find-UiElement "$name"
+      if ($null -eq $m) { Start-Sleep -Milliseconds 250; $m = Find-UiElement "$name" }
+      if ($null -eq $m) { Fail "no visible control matching '$name' on screen" $false }
+      $matched = "$($m.element.name)"
+      $matchedType = "$($m.element.type)"
+      $cx = [int]$m.element.x; $cy = [int]$m.element.y
+    } else {
+      $bx = Arg-Int $args_ @('x', 'left')
+      $by = Arg-Int $args_ @('y', 'top')
+      $posName = Arg-Value $args_ @('position', 'pos')
+      if ($posName) {
+        $pt = Get-NamedPosition "$posName" $w $h
+        if ($null -eq $pt) { Fail "unknown cursor position: $posName" $false }
+        $bx = [int]$pt[0]; $by = [int]$pt[1]
+      }
+      if (($null -ne $bx) -xor ($null -ne $by)) { Fail "click needs both x and y" $false }
+      if ($null -ne $bx) { $cx = Clamp-Val ([int]$bx) 0 ($w - 1); $cy = Clamp-Val ([int]$by) 0 ($h - 1) }
+    }
+    if ($null -ne $cx) {
+      [void][Native]::SetCursorPos([int]$cx, [int]$cy)
+      Start-Sleep -Milliseconds 70
+    }
+    $cur = [Native]::Pos()
+    $button = "$(Arg-Value $args_ @('button', 'mouseButton'))".Trim().ToLower()
+    if ($button -notin @('left', 'right', 'middle')) { $button = 'left' }
+    $clicksRaw = Arg-Int $args_ @('clicks', 'count')
+    $clicks = if ($null -ne $clicksRaw) { [int]$clicksRaw } else { 1 }
+    $n = Invoke-MouseButton $button $clicks
+    Out-J ([ordered]@{ ok = $true; data = [ordered]@{ x = [int]$cur[0]; y = [int]$cur[1]; button = $button; clicks = $n; element = $matched; elementType = $matchedType }; verified = $true })
+  }
+  "cursor.scroll" {
+    $dir = "$(Arg-Value $args_ @('direction', 'dir'))".Trim().ToLower()
+    if (-not $dir) { $dir = 'down' }
+    if ($dir -notin @('up', 'down')) { Fail "scroll direction must be up or down" $false }
+    $amountRaw = Arg-Int $args_ @('amount', 'clicks', 'steps', 'times')
+    $amount = Clamp-Val $(if ($null -ne $amountRaw) { [int]$amountRaw } else { 3 }) 1 20
+    $bx = Arg-Int $args_ @('x', 'left'); $by = Arg-Int $args_ @('y', 'top')
+    if ($null -ne $bx -and $null -ne $by) {
+      $sz = [Native]::ScreenSize()
+      [void][Native]::SetCursorPos((Clamp-Val $bx 0 ([int]$sz[0] - 1)), (Clamp-Val $by 0 ([int]$sz[1] - 1)))
+      Start-Sleep -Milliseconds 50
+    }
+    $delta = if ($dir -eq 'up') { 120 } else { -120 }
+    $wheel = [BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$delta), 0)
+    for ($i = 0; $i -lt $amount; $i++) {
+      [Native]::mouse_event([uint32]0x0800, 0, 0, $wheel, [UIntPtr]::Zero)
+      Start-Sleep -Milliseconds 35
+    }
+    $cur = [Native]::Pos()
+    Out-J ([ordered]@{ ok = $true; data = [ordered]@{ direction = $dir; amount = $amount; x = [int]$cur[0]; y = [int]$cur[1] }; verified = $true })
+  }
+  "cursor.drag" {
+    $x1 = Arg-Int $args_ @('x1', 'fromX', 'startX', 'sx')
+    $y1 = Arg-Int $args_ @('y1', 'fromY', 'startY', 'sy')
+    $x2 = Arg-Int $args_ @('x2', 'toX', 'endX', 'ex')
+    $y2 = Arg-Int $args_ @('y2', 'toY', 'endY', 'ey')
+    if ($null -eq $x1 -or $null -eq $y1 -or $null -eq $x2 -or $null -eq $y2) { Fail "drag needs x1,y1 and x2,y2" $false }
+    $sz = [Native]::ScreenSize(); $w = [int]$sz[0]; $h = [int]$sz[1]
+    $ax = Clamp-Val $x1 0 ($w - 1); $ay = Clamp-Val $y1 0 ($h - 1)
+    $bx = Clamp-Val $x2 0 ($w - 1); $by = Clamp-Val $y2 0 ($h - 1)
+    [void][Native]::SetCursorPos($ax, $ay)
+    Start-Sleep -Milliseconds 60
+    [Native]::mouse_event([uint32]0x0002, 0, 0, [uint32]0, [UIntPtr]::Zero)
+    $steps = 12
+    for ($i = 1; $i -le $steps; $i++) {
+      $px = [int]($ax + ($bx - $ax) * $i / $steps)
+      $py = [int]($ay + ($by - $ay) * $i / $steps)
+      [void][Native]::SetCursorPos($px, $py)
+      Start-Sleep -Milliseconds 25
+    }
+    [Native]::mouse_event([uint32]0x0004, 0, 0, [uint32]0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 60
+    $cur = [Native]::Pos()
+    $ok = ([Math]::Abs([int]$cur[0] - $bx) -le 3 -and [Math]::Abs([int]$cur[1] - $by) -le 3)
+    Out-J ([ordered]@{ ok = $ok; data = [ordered]@{ x1 = $ax; y1 = $ay; x2 = $bx; y2 = $by }; verified = $ok; error = if ($ok) { $null } else { "drag ended at ($($cur[0]),$($cur[1]))" } })
+  }
+  "screen.look" {
+    $sz = [Native]::ScreenSize(); $w = [int]$sz[0]; $h = [int]$sz[1]
+    $active = ("$([Native]::ForegroundTitle())" -replace '[\x00-\x1F\x7F]+', ' ' -replace '\s+', ' ').Trim()
+    $els = @(Get-UiElements 240)
+    $img = $null
+    if ("$($args_.image)" -ne 'false') { $img = Get-CaptureJpeg }
+    if ($null -eq $img -and $els.Count -eq 0 -and -not $active) { Fail "could not capture the screen (needs an interactive desktop session)" $false }
+    $data = [ordered]@{ width = $w; height = $h; activeWindow = $active; elements = $els; hasImage = ($null -ne $img) }
+    if ($null -ne $img) { $data.imageDataUrl = $img }
+    Out-J ([ordered]@{ ok = $true; data = $data; verified = $true })
   }
   default { Fail "unknown tool: $tool" $false }
 }

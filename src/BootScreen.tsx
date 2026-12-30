@@ -14,12 +14,12 @@ interface Check {
 
 const INITIAL_CHECKS: Check[] = [
   { id: "ui", label: "UI CORE", weight: 10, state: "pending" },
-  { id: "stt", label: "STT · PARAKEET", weight: 62, state: "pending" },
+  { id: "stt", label: "STT · TINYASR", weight: 62, state: "pending" },
   { id: "tts", label: "VOICE OUT", weight: 28, state: "pending" },
 ];
 
-/* Parakeet cold load (CPU) is ~1.5–3 min; the old 45s timeout made STT fail
-   its boot check on every cold start even though it comes up fine later. */
+/* TinyASR cold load can still take a few seconds on CPU; keep a generous
+   ceiling so STT never fails its boot check while warming in background. */
 const STT_TIMEOUT_MS = 180_000;
 const STT_POLL_MS = 700;
 /* hard ceiling: whatever else happens, this boot is over fast. The mic was

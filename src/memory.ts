@@ -1,12 +1,16 @@
 /* ROOKI memory + settings persistence. Persisted in localStorage.
-   The AI provider layer (Groq/Gemini/Mistral + failover router) lives in
+   The AI provider layer (local Ollama + Groq/Gemini fallbacks) lives in
    providers.ts and is re-exported here so the rest of the app imports one
    module. No key configured -> orchestration falls back to the local
    analyzer/tools, with honest messaging — never a silent null. */
 
 import {
+  activeProviderId,
   anyProviderConfigured,
+  effectiveBaseUrl,
+  effectiveModel,
   fetchModelsFor,
+  providerConfigured,
   lastLlmError,
   llmChat,
   llmChatResult,
@@ -16,6 +20,7 @@ import {
   PROVIDER_INFO,
   PROVIDER_ORDER,
   suggestedModel,
+  providerOrder,
   testAllProviders,
   testProvider,
   truncate,
@@ -42,8 +47,12 @@ export type {
 } from "./providers";
 
 export {
+  activeProviderId,
   anyProviderConfigured,
+  effectiveBaseUrl,
+  effectiveModel,
   fetchModelsFor,
+  providerConfigured,
   lastLlmError,
   llmChat,
   llmChatResult,
@@ -52,6 +61,7 @@ export {
   LLM_TRACE,
   PROVIDER_INFO,
   PROVIDER_ORDER,
+  providerOrder,
   suggestedModel,
   testAllProviders,
   testProvider,
@@ -91,39 +101,64 @@ export const DEFAULT_SETTINGS: Settings = {
   masterName: "mirun",
   memoryOn: true,
   providers: {
+    ollama: { key: "", model: "qwen3.5:2b-q4_K_M", baseUrl: "http://127.0.0.1:11434/v1" },
     groq: { key: "", model: "openai/gpt-oss-120b" },
     gemini: { key: "", model: "gemini-3.5-flash-lite" },
-    mistral: { key: "", model: "" },
   },
 };
+
+const LOCAL_HOST = /(?:127\.0\.0\.1|localhost|::1|11434|\bollama\b)/i;
 
 /* migrate the old single-provider shape (llmKey/llmUrl/llmModel) to the
    multi-provider store. OpenRouter keys are deliberately dropped — it is no
    longer part of the pipeline. */
 function migrate(raw: Partial<Record<string, unknown>>): Settings {
-  const s = { ...DEFAULT_SETTINGS, providers: { ...DEFAULT_SETTINGS.providers } };
-  for (const id of Object.keys(s.providers) as ProviderId[]) {
-    s.providers[id] = { ...DEFAULT_SETTINGS.providers[id], ...((raw.providers as Record<string, Partial<ProviderCfg>>)?.[id] ?? {}) };
+  const s: Settings = { ...DEFAULT_SETTINGS, providers: { ...DEFAULT_SETTINGS.providers } };
+  for (const id of PROVIDER_ORDER) {
+    const saved = (raw.providers as Record<string, Partial<ProviderCfg>> | undefined)?.[id];
+    if (saved && typeof saved === "object") s.providers[id] = { ...DEFAULT_SETTINGS.providers[id], ...saved };
   }
   if (typeof raw.assistantName === "string") s.assistantName = raw.assistantName;
   if (typeof raw.masterName === "string") s.masterName = raw.masterName;
   if (typeof raw.memoryOn === "boolean") s.memoryOn = raw.memoryOn;
+  if (typeof raw.activeProvider === "string" && (PROVIDER_ORDER as string[]).includes(raw.activeProvider))
+    s.activeProvider = raw.activeProvider as ProviderId;
+
+  /* earlier builds stored the local Ollama endpoint inside the Groq slot —
+     a local URL/key/model always belongs to the local provider */
+  const g = s.providers.groq;
+  const groqIsLocal = LOCAL_HOST.test(g.baseUrl ?? "") || g.key.trim().toLowerCase() === "ollama" || /^qwen/i.test(g.model.trim());
+  if (groqIsLocal) {
+    s.providers.ollama = {
+      key: "",
+      model: g.model.trim() || DEFAULT_SETTINGS.providers.ollama.model,
+      baseUrl: g.baseUrl?.trim() || DEFAULT_SETTINGS.providers.ollama.baseUrl,
+    };
+    s.providers.groq = { ...DEFAULT_SETTINGS.providers.groq };
+    if (!s.activeProvider || raw.activeProvider === "groq") s.activeProvider = "ollama";
+  }
   /* retired model ids -> fall back to the live default */
   if (s.providers.groq.model === "llama-3.3-70b-versatile" || s.providers.groq.model === "qwen/qwen3.6-27b")
     s.providers.groq.model = DEFAULT_SETTINGS.providers.groq.model;
+
   const oldKey = typeof raw.llmKey === "string" ? raw.llmKey : "";
   const oldUrl = typeof raw.llmUrl === "string" ? raw.llmUrl : "";
   const oldModel = typeof raw.llmModel === "string" ? raw.llmModel : "";
   if (oldKey) {
     const host = oldUrl.replace(/^https?:\/\//, "").split("/")[0].toLowerCase();
-    const target: ProviderId | null = host.includes("mistral")
-      ? "mistral"
+    const target: ProviderId | null = LOCAL_HOST.test(oldUrl) || oldKey.toLowerCase() === "ollama"
+      ? "ollama"
       : host.includes("generativelanguage")
         ? "gemini"
         : host.includes("openrouter")
           ? null /* OpenRouter removed from ROOKI */
           : "groq";
-    if (target) s.providers[target] = { key: oldKey, model: oldModel || s.providers[target].model };
+    if (target)
+      s.providers[target] = {
+        key: target === "ollama" ? "" : oldKey,
+        model: oldModel || s.providers[target].model,
+        ...(target === "ollama" && oldUrl ? { baseUrl: oldUrl } : {}),
+      };
   }
   return s;
 }
@@ -206,7 +241,7 @@ export function addMemory(
 ): MemoryItem[] {
   const items = loadMemories();
   items.push({ id: ++memSeq, kind, text, ts: Date.now(), meta });
-  saveMemories(items.slice(-60)); /* cap so the store stays lean */
+  saveMemories(items.slice(-200)); /* storage cap; only relevant slices ride in the prompt */
   return items;
 }
 
@@ -258,7 +293,7 @@ export function lastActivityItem(): MemoryItem | undefined {
 
 /* store a Q/A exchange (only when memory is on) */
 export function rememberExchange(settings: Settings, user: string, ai: string) {
-  if (!settings.memoryOn) return;
+  if (!settings.memoryOn || SECRET_RE.test(user)) return;
   addMemory("conversation", `Q: ${user}\nA: ${ai}`);
 }
 

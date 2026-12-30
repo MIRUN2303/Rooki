@@ -1,4 +1,4 @@
-"""Minimal STT server - NVIDIA Parakeet via NeMo"""
+"""Minimal STT server - TinyASR (Telegram) via onnx-asr"""
 
 import os
 import subprocess
@@ -11,7 +11,7 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 logger = logging.getLogger(__name__)
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-os.environ.setdefault("NEMO_CACHE_DIR", os.path.join(os.path.dirname(_HERE), "tools", "models"))
+os.environ.setdefault("HF_HOME", os.path.join(_HERE, "tools", "models", "hf"))
 
 FFMPEG = os.path.join(_HERE, "tools", "sona", "ffmpeg.exe")
 logger.info(f"_HERE: {_HERE}")
@@ -30,11 +30,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 try:
-    import nemo.collections.asr as nemo_asr
+    import onnx_asr
 except ImportError as e:
-    raise SystemExit("NeMo not installed. pip install nemo_toolkit[asr] fastapi uvicorn soundfile") from e
+    raise SystemExit("onnx-asr not installed. pip install \"onnx-asr[cpu,hub]\" (git main for TinyASR support)") from e
 
-MODEL = "nvidia/parakeet-tdt-0.6b-v2"
+MODEL_REPO = "istupakov/tinyasr-onnx"
+MODEL_SUBFOLDER = "en-ru-uk"
+MODEL_QUANT = "int4"
+MODEL_LABEL = f"tinyasr-onnx/{MODEL_SUBFOLDER}-{MODEL_QUANT}"
+LANGUAGE = os.environ.get("TINYASR_LANG", "en")
 
 app = FastAPI()
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
@@ -45,7 +49,7 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 # Global model + boot-stage tracking (surfaced via /health so the UI can
 # show REAL server progress instead of guessing)
 asr_model = None
-STAGE = "starting"          # starting -> nemo_ready -> weights_loaded -> warming -> ready
+STAGE = "starting"          # starting -> importing -> loading_weights -> warming_inference -> ready
 READY = False
 
 def _set_stage(s: str):
@@ -58,21 +62,16 @@ async def startup_event():
     global asr_model, READY
     try:
         import threading
-        import nemo.collections.asr as nemo_asr
-
-        _set_stage("importing_nemo")
         import time as _t
-        # nemo import already happened above; give the frontend a beat to see it
-        _t.sleep(0.2)
 
         _set_stage("loading_weights")
-        os.makedirs(os.environ["NEMO_CACHE_DIR"], exist_ok=True)
+        os.makedirs(os.environ["HF_HOME"], exist_ok=True)
         last_err = None
         for attempt in range(1, 4):
             try:
-                logger.info(f"Loading Parakeet model (attempt {attempt}/3)…")
-                asr_model = nemo_asr.models.ASRModel.from_pretrained(
-                    "nvidia/parakeet-tdt-0.6b-v2"
+                logger.info(f"Loading TinyASR model (attempt {attempt}/3)…")
+                asr_model = onnx_asr.load_model(
+                    MODEL_REPO, subfolder=MODEL_SUBFOLDER, quantization=MODEL_QUANT
                 )
                 break
             except Exception as e:
@@ -90,7 +89,7 @@ async def startup_event():
             try:
                 _set_stage("warming_inference")
                 silence = np.zeros(16000, dtype=np.float32)  # 1s of silence
-                asr_model.transcribe([silence], batch_size=1)
+                asr_model.recognize(silence, language=LANGUAGE)
                 _set_stage("ready")
                 READY = True
                 logger.info("[stage] ready — warmup transcription OK")
@@ -100,7 +99,7 @@ async def startup_event():
                 _set_stage("warmup_failed")
         threading.Thread(target=_warmup, daemon=True).start()
     except Exception as e:
-        logger.error(f"Failed to load Parakeet model: {e}")
+        logger.error(f"Failed to load TinyASR model: {e}")
         logger.error(traceback.format_exc())
         _set_stage("load_failed")
         raise
@@ -110,12 +109,12 @@ async def health():
     if asr_model is None:
         return JSONResponse(
             {"status": "loading", "ready": False, "stage": STAGE,
-             "model": "nvidia/parakeet-tdt-0.6b-v2"},
+             "model": MODEL_LABEL},
             status_code=503,
         )
     return JSONResponse(
         {"status": "ok", "ready": READY, "stage": STAGE,
-         "model": "nvidia/parakeet-tdt-0.6b-v2"}
+         "model": MODEL_LABEL}
     )
 
 def convert_webm_to_pcm16k(webm: bytes) -> np.ndarray:
@@ -168,7 +167,7 @@ def convert_webm_to_pcm16k(webm: bytes) -> np.ndarray:
 
 
 @app.post("/v1/audio/transcriptions")
-async def transcribe(file: UploadFile = File(...), model: str = Form("nvidia/parakeet-tdt-0.6b-v2"), vad_model: str = Form(None)):
+async def transcribe(file: UploadFile = File(...), model: str = Form(MODEL_LABEL), vad_model: str = Form(None)):
     try:
         data = await file.read()
         logger.info(f"Received audio file: {file.filename}, size: {len(data)} bytes")
@@ -203,32 +202,21 @@ async def transcribe(file: UploadFile = File(...), model: str = Form("nvidia/par
             logger.warning(f"Audio energy too low ({audio_energy:.4f}), likely silence")
             return JSONResponse({"text": "", "error": "Audio too quiet — speak louder or check microphone"}, status_code=200)
         
-        # Transcribe with Parakeet
+        # Transcribe with TinyASR
         try:
-            result = asr_model.transcribe([audio_data], batch_size=1)
-            logger.info(f"Parakeet raw result: {type(result)}, len={len(result) if isinstance(result, list) else 'N/A'}")
+            result = asr_model.recognize(audio_data, language=LANGUAGE)
+            logger.info(f"TinyASR raw result: {type(result)}")
             
-            # Extract text from result (Hypothesis object or list)
+            # Extract text from result (str, or Hypothesis-like object with .text)
             text = ""
             confidence = 0.0
-            if isinstance(result, list) and len(result) > 0:
-                hypothesis = result[0]
-                # Extract text from Hypothesis object
-                if hasattr(hypothesis, 'text'):
-                    text = hypothesis.text
-                elif hasattr(hypothesis, 'hypothesis'):
-                    text = hypothesis.hypothesis
-                elif isinstance(hypothesis, str):
-                    text = hypothesis
-                else:
-                    text = str(hypothesis)
-                # Extract confidence if available
-                if hasattr(hypothesis, 'score'):
-                    confidence = hypothesis.score
-                elif hasattr(hypothesis, 'confidence'):
-                    confidence = hypothesis.confidence
-            elif isinstance(result, str):
+            if isinstance(result, str):
                 text = result
+            elif hasattr(result, 'text'):
+                text = result.text
+                confidence = getattr(result, 'confidence', 0.0)
+            else:
+                text = str(result)
             
             text = text.strip() if text else ""
             logger.info(f"Transcription result: text='{text[:100]}' confidence={confidence:.2f} energy={audio_energy:.4f}")

@@ -50,6 +50,12 @@ contextBridge.exposeInMainWorld("rookiDesktop", {
   windowMode: (mode) =>
     ipcRenderer.send("rooki:window:mode", mode),
 
+  toggleMaximize: () =>
+    ipcRenderer.send("rooki:window:toggle-maximize"),
+
+  maximizeWindow: () =>
+    ipcRenderer.send("rooki:window:maximize"),
+
   floatingSettingsGet: () =>
     ipcRenderer.invoke("rooki:settings:get"),
 

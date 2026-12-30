@@ -34,5 +34,11 @@ contextBridge.exposeInMainWorld("rookiFloat", {
   },
   // commands the floater can issue back to main
   restore: () => ipcRenderer.send("rooki:floating:restore"),
+  maximize: () => ipcRenderer.send("rooki:floating:maximize"),
   menu: () => ipcRenderer.send("rooki:floating:menu"),
+  onMode: (cb) => {
+    const listener = (_e, mode) => cb(mode);
+    ipcRenderer.on("rooki:mode", listener);
+    return () => ipcRenderer.removeListener("rooki:mode", listener);
+  },
 });

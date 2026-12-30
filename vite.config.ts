@@ -32,6 +32,11 @@ const sttProxy = {
     changeOrigin: true,
     rewrite: (p: string) => p.replace(/^\/commons/, ""),
   },
+  "/wiki": {
+    target: "https://en.wikipedia.org",
+    changeOrigin: true,
+    rewrite: (p: string) => p.replace(/^\/wiki/, ""),
+  },
   "/gnews": {
     target: "https://news.google.com",
     changeOrigin: true,

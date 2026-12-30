@@ -53,8 +53,7 @@ function initSingleInstance() {
   }
   app.on("second-instance", () => {
     if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
+      restoreMain();
     } else if (splashWindow) {
       splashWindow.focus();
     }
@@ -87,7 +86,7 @@ app.whenReady().then(() => {
 
   app.on("activate", () => {
     if (!mainWindow) return;
-    if (!mainWindow.isVisible()) mainWindow.show();
+    restoreMain();
   });
 });// ---------------------------------------------------------------------------
 // Main window — the actual ROOKI UI
@@ -115,6 +114,15 @@ function createMainWindow() {
   mainWindow.on("close", () => {
     app.isQuitting = true;
     app.quit();
+  });
+  mainWindow.on("restore", () => {
+    if (currentMode === "minimized") {
+      currentMode = "full";
+      if (floaterWin && !floaterWin.isDestroyed()) floaterWin.hide();
+    }
+  });
+  mainWindow.on("maximize", () => {
+    if (currentMode !== "floating") currentMode = "full";
   });
 
   // The React BootScreen (countdown + loading bar) IS the loading screen.
@@ -221,7 +229,11 @@ function createTray() {
   const contextMenu = Menu.buildFromTemplate([
     {
       label: "Show ROOKI",
-      click: () => mainWindow && mainWindow.show(),
+      click: () => restoreMain(),
+    },
+    {
+      label: "Maximize / Restore",
+      click: () => toggleMaximize(),
     },
     {
       label: "Floating mode",
@@ -240,8 +252,11 @@ function createTray() {
   tray.setContextMenu(contextMenu);
   tray.on("click", () => {
     if (!mainWindow) return;
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.isVisible() ? mainWindow.hide() : mainWindow.show();
+    if (mainWindow.isMinimized() || !mainWindow.isVisible()) {
+      restoreMain();
+      return;
+    }
+    mainWindow.hide();
   });
 }
 // ---------------------------------------------------------------------------
@@ -249,9 +264,12 @@ function createTray() {
 // Same brain, extra presentation: shows the current exchange, fades after a
 // few seconds, leaves the icon. Position/size/opacity persist in userData.
 // ---------------------------------------------------------------------------
-const FLOATER_W = 380;
-const FLOATER_H = 250;
+const FLOATER_SIZES = {
+  floating: { w: 380, h: 250 },
+  minimized: { w: 320, h: 430 },
+};
 let floaterWin = null;
+let floaterMode = "floating";
 let currentMode = "full";
 
 function floaterSettingsPath() {
@@ -274,28 +292,36 @@ function saveFloaterSettings(patch) {
   } catch {}
   return s;
 }
-function clampPos(pos) {
+function clampPos(pos, w, h) {
   if (!pos || typeof pos.x !== "number" || typeof pos.y !== "number") {
     const wa = screen.getPrimaryDisplay().workArea;
-    return { x: wa.x + wa.width - FLOATER_W - 16, y: wa.y + wa.height - FLOATER_H - 16 };
+    return { x: wa.x + wa.width - w - 16, y: wa.y + wa.height - h - 16 };
   }
   const d = screen.getDisplayNearestPoint({ x: Math.round(pos.x), y: Math.round(pos.y) });
   const wa = d.workArea;
   return {
-    x: Math.min(Math.max(pos.x, wa.x), wa.x + wa.width - FLOATER_W),
-    y: Math.min(Math.max(pos.y, wa.y), wa.y + wa.height - FLOATER_H),
+    x: Math.min(Math.max(pos.x, wa.x), wa.x + wa.width - w),
+    y: Math.min(Math.max(pos.y, wa.y), wa.y + wa.height - h),
   };
 }
 
-function createFloater() {
-  if (floaterWin && !floaterWin.isDestroyed()) return floaterWin;
+function createFloater(mode = "floating") {
+  floaterMode = mode === "minimized" ? "minimized" : "floating";
+  const dim = FLOATER_SIZES[floaterMode];
+  if (floaterWin && !floaterWin.isDestroyed()) {
+    const b = floaterWin.getBounds();
+    const pos = clampPos({ x: b.x, y: b.y }, dim.w, dim.h);
+    floaterWin.setBounds({ x: pos.x, y: pos.y, width: dim.w, height: dim.h });
+    floaterWin.webContents.send("rooki:mode", floaterMode);
+    return floaterWin;
+  }
   const s = loadFloaterSettings();
-  const pos = clampPos(s.pos);
+  const pos = clampPos(s.pos, dim.w, dim.h);
   floaterWin = new BrowserWindow({
     x: pos.x,
     y: pos.y,
-    width: FLOATER_W,
-    height: FLOATER_H,
+    width: dim.w,
+    height: dim.h,
     frame: false,
     transparent: true,
     resizable: false,
@@ -319,6 +345,7 @@ function createFloater() {
   floaterWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   floaterWin.loadFile(path.join(__dirname, "floater.html"));
   floaterWin.webContents.on("did-finish-load", () => {
+    floaterWin.webContents.send("rooki:mode", floaterMode);
     floaterWin.webContents.send("rooki:settings", loadFloaterSettings());
   });
   /* persist position (debounced) */
@@ -338,37 +365,67 @@ function createFloater() {
 /* if the floater dies while we're floating, bring it right back — otherwise
    ROOKI silently haunts the background with no visible surface to recover */
 function recoverFloater() {
-  if (currentMode !== "floating" || app.isQuitting) return;
+  if ((currentMode !== "floating" && currentMode !== "minimized") || app.isQuitting) return;
   setTimeout(() => {
-    if (currentMode !== "floating" || app.isQuitting || !mainWindow || mainWindow.isVisible()) return;
-    const w = createFloater();
+    if ((currentMode !== "floating" && currentMode !== "minimized") || app.isQuitting || !mainWindow) return;
+    if (currentMode === "floating" && mainWindow.isVisible()) return;
+    const w = createFloater(floaterMode);
     if (w && !w.isDestroyed()) w.showInactive();
   }, 350);
 }
 
-/* window-state machine: FULL / MINIMIZED / FLOATING — the brain doesn't care */
+function restoreMain() {
+  if (!mainWindow) return;
+  if (floaterWin && !floaterWin.isDestroyed()) floaterWin.hide();
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  if (!mainWindow.isVisible()) mainWindow.show();
+  mainWindow.focus();
+  currentMode = "full";
+}
+
+function maximizeMain() {
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized() || !mainWindow.isVisible()) restoreMain();
+  if (!mainWindow.isMaximized()) mainWindow.maximize();
+  mainWindow.focus();
+  currentMode = "full";
+}
+
+/* keeps a maximized/restored window reachable after minimize */
+function toggleMaximize() {
+  if (!mainWindow) return;
+  if (floaterWin && !floaterWin.isDestroyed()) floaterWin.hide();
+  if (mainWindow.isMinimized() || !mainWindow.isVisible()) restoreMain();
+  if (mainWindow.isMaximized()) mainWindow.unmaximize();
+  else mainWindow.maximize();
+  mainWindow.focus();
+  currentMode = "full";
+}
+
+/* window-state machine: FULL / MINIMIZED (compact card) / FLOATING - the brain doesn't care */
 function setMode(mode) {
   if (!mainWindow) return;
-  currentMode = mode;
   if (mode === "floating") {
+    currentMode = "floating";
     mainWindow.hide();
-    const w = createFloater();
+    const w = createFloater("floating");
     w.showInactive();
     return;
   }
   if (mode === "minimized") {
-    if (floaterWin && !floaterWin.isDestroyed()) floaterWin.hide();
-    /* real minimize, not hide — keeps the taskbar button so the user can
-       restore; tray click also restores. hide() here trapped the user: no
-       maximize path existed. */
-    if (!mainWindow.isMinimized()) mainWindow.minimize();
+    currentMode = "minimized";
+    if (!mainWindow.isVisible()) {
+      mainWindow.showInactive();
+      mainWindow.minimize();
+    } else if (!mainWindow.isMinimized()) {
+      mainWindow.minimize();
+    }
+    const w = createFloater("minimized");
+    w.showInactive();
     return;
   }
   /* full */
-  if (floaterWin && !floaterWin.isDestroyed()) floaterWin.hide();
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.show();
-  mainWindow.focus();
+  restoreMain();
 }
 
 function floaterSend(channel, payload) {
@@ -378,6 +435,7 @@ function floaterSend(channel, payload) {
 function openFloaterMenu() {
   const menu = Menu.buildFromTemplate([
     { label: "Open ROOKI", click: () => setMode("full") },
+    { label: "Maximize ROOKI", click: () => { setMode("full"); if (mainWindow && !mainWindow.isMaximized()) mainWindow.maximize(); } },
     { type: "separator" },
     {
       label: "Minimize",
@@ -409,6 +467,8 @@ ipcMain.handle("rooki:settings:set", (event, patch) => {
 ipcMain.on("rooki:window:mode", (event, mode) => {
   if (mode === "floating" || mode === "minimized" || mode === "full") setMode(mode);
 });
+ipcMain.on("rooki:window:toggle-maximize", () => toggleMaximize());
+ipcMain.on("rooki:window:maximize", () => maximizeMain());
 ipcMain.on("rooki:conversation", (event, data) => {
   const text = String(data?.rooki || "").slice(0, 400);
   const user = String(data?.user || "").slice(0, 200);
@@ -420,6 +480,7 @@ ipcMain.on("rooki:notification", (event, data) => {
 });
 ipcMain.on("rooki:state", (event, state) => floaterSend("rooki:state", state));
 ipcMain.on("rooki:floating:restore", () => setMode("full"));
+ipcMain.on("rooki:floating:maximize", () => maximizeMain());
 ipcMain.on("rooki:floating:menu", () => openFloaterMenu());
 
 // ---------------------------------------------------------------------------
