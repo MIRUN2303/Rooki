@@ -250,14 +250,17 @@ export function stopMic() {
   ctx = null;
   audio.level = 0;
   audio.amplitude = 0;
-  if (recorder && recorder.state !== "inactive") {
+  const r = recorder;
+  recorder = null;
+  if (r && r.state !== "inactive") {
+    r.ondataavailable = null;
+    r.onstop = null;
     try {
-      recorder.stop();
+      r.stop();
     } catch {
       /* noop */
     }
   }
-  recorder = null;
   chunks = [];
 }
 
@@ -278,35 +281,62 @@ export function isRecording(): boolean {
 export function startRecord() {
   if (!stream || recorder) return;
   chunks = [];
+  let r: MediaRecorder;
   try {
-    recorder = new MediaRecorder(stream);
+    r = new MediaRecorder(stream);
   } catch {
     return;
   }
-  recorder.ondataavailable = (e) => {
-    if (e.data.size) chunks.push(e.data);
+  recorder = r;
+  r.ondataavailable = (e) => {
+    if (recorder === r && e.data.size) chunks.push(e.data);
   };
-  recorder.start(250);
+  r.start(250);
 }
 
+/* A MediaRecorder only writes the WebM header into its first chunk; clearing
+   chunks on the same recorder left the next STT blob headerless and empty.
+   Restart the recorder so every utterance starts with a valid stream. */
 export function resetRecord() {
+  const r = recorder;
+  recorder = null;
   chunks = [];
+  if (r && r.state !== "inactive") {
+    r.ondataavailable = null;
+    r.onstop = null;
+    try {
+      r.stop();
+    } catch {
+      /* noop */
+    }
+  }
+  if (stream) startRecord();
 }
 
 export function stopRecord(): Promise<Blob | null> {
   return new Promise((resolve) => {
     const r = recorder;
+    const buf = chunks;
     recorder = null;
+    chunks = [];
     if (!r || r.state === "inactive") {
       resolve(null);
       return;
     }
-    r.onstop = () =>
-      resolve(chunks.length ? new Blob(chunks, { type: r.mimeType || "audio/webm" }) : null);
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve(buf.length ? new Blob(buf, { type: r.mimeType || "audio/webm" }) : null);
+    };
+    r.ondataavailable = (e) => {
+      if (e.data.size) buf.push(e.data);
+    };
+    r.onstop = finish;
     try {
       r.stop();
     } catch {
-      resolve(null);
+      finish();
     }
   });
 }

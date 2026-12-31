@@ -12,6 +12,7 @@ import { upsertMemory } from "./memory";
 import { createTask, enrichTravelTask } from "./scheduler";
 import { webImageSearch, researchTopic } from "./research";
 import type { ImageRef, ResearchMode } from "./research";
+import { useDraggable } from "./draggable";
 
 interface PlaceHit {
   name: string;
@@ -105,6 +106,10 @@ export default function MapPanel({ onClose, seed }: MapPanelProps) {
     mode: string;
   } | null>(null);
   const liveMarkerRef = useRef<L.Marker | null>(null);
+  const permDrag = useDraggable<HTMLDivElement>(".map-panel");
+  const routeDrag = useDraggable<HTMLDivElement>(".map-panel");
+  const suggestDrag = useDraggable<HTMLDivElement>(".map-panel");
+  const locationDrag = useDraggable<HTMLDivElement>(".map-panel");
 
   const clearMarkers = useCallback(() => {
     markersRef.current.forEach((m) => m.remove());
@@ -795,7 +800,17 @@ export default function MapPanel({ onClose, seed }: MapPanelProps) {
         </div>
 
         {pendingDest && (
-          <div className="map-perm" role="dialog" aria-label="Allow live location">
+          <div
+            ref={permDrag.ref}
+            style={permDrag.style}
+            onPointerDown={permDrag.onPointerDown}
+            onPointerMove={permDrag.onPointerMove}
+            onPointerUp={permDrag.onPointerUp}
+            onPointerCancel={permDrag.onPointerCancel}
+            className={`map-perm drag-popup${permDrag.dragging ? " is-dragging" : ""}`}
+            role="dialog"
+            aria-label="Allow live location"
+          >
             <div className="map-perm-text">
               <b>Allow live location?</b>
               <span>
@@ -829,7 +844,15 @@ export default function MapPanel({ onClose, seed }: MapPanelProps) {
 
           <div className="map-overlays">
             {routeInfo && (
-              <div className="map-route-chip">
+              <div
+                ref={routeDrag.ref}
+                style={routeDrag.style}
+                onPointerDown={routeDrag.onPointerDown}
+                onPointerMove={routeDrag.onPointerMove}
+                onPointerUp={routeDrag.onPointerUp}
+                onPointerCancel={routeDrag.onPointerCancel}
+                className={`map-route-chip drag-popup${routeDrag.dragging ? " is-dragging" : ""}`}
+              >
                 <div className="map-route-line">
                   <span className="map-route-mode">{routeInfo.mode}</span>
                   <b>{routeInfo.km}</b>
@@ -851,7 +874,15 @@ export default function MapPanel({ onClose, seed }: MapPanelProps) {
             )}
 
             {places.length > 1 && (
-              <div className="map-suggest">
+              <div
+                ref={suggestDrag.ref}
+                style={suggestDrag.style}
+                onPointerDown={suggestDrag.onPointerDown}
+                onPointerMove={suggestDrag.onPointerMove}
+                onPointerUp={suggestDrag.onPointerUp}
+                onPointerCancel={suggestDrag.onPointerCancel}
+                className={`map-suggest drag-popup${suggestDrag.dragging ? " is-dragging" : ""}`}
+              >
                 <span className="map-suggest-label">Did you mean</span>
                 {places.map((p, i) => (
                   <button
@@ -868,7 +899,15 @@ export default function MapPanel({ onClose, seed }: MapPanelProps) {
           </div>
 
           {selected && (
-            <div className="map-location-card">
+            <div
+              ref={locationDrag.ref}
+              style={locationDrag.style}
+              onPointerDown={locationDrag.onPointerDown}
+              onPointerMove={locationDrag.onPointerMove}
+              onPointerUp={locationDrag.onPointerUp}
+              onPointerCancel={locationDrag.onPointerCancel}
+              className={`map-location-card drag-popup${locationDrag.dragging ? " is-dragging" : ""}`}
+            >
             <div className="location-card-header">
               <div className="location-info">
                 <span className="location-name">{selected.name.split(",")[0]}</span>

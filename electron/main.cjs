@@ -308,7 +308,7 @@ function createTray() {
 // Same brain, extra presentation: status tags + live text. Position persists.
 // ---------------------------------------------------------------------------
 const FLOATER_SIZES = {
-  minimized: { w: 344, h: 330 },
+  minimized: { w: 312, h: 300 },
 };
 let floaterWin = null;
 let floaterMode = "minimized";

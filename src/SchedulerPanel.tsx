@@ -24,6 +24,7 @@ import {
 } from "./scheduler";
 import type { ScheduledTask, NotificationEvent, TaskPlace, TaskTravel } from "./scheduler";
 import type { SchedulerView } from "./uiControl";
+import { useDraggable } from "./draggable";
 
 const hm = (ms?: number) =>
   ms ? new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "—";
@@ -683,6 +684,7 @@ export function SchedulerToasts() {
     recentNotifications(3).filter((n) => !n.read)
   );
   const [leaving, setLeaving] = useState<Set<string>>(new Set());
+  const drag = useDraggable<HTMLDivElement>();
 
   useEffect(() => {
     const off = onNotification((n) => setItems((prev) => [...prev.slice(-2), n]));
@@ -707,7 +709,15 @@ export function SchedulerToasts() {
   };
 
   return (
-    <div className="sch-toasts">
+    <div
+      ref={drag.ref}
+      style={drag.style}
+      onPointerDown={drag.onPointerDown}
+      onPointerMove={drag.onPointerMove}
+      onPointerUp={drag.onPointerUp}
+      onPointerCancel={drag.onPointerCancel}
+      className={`sch-toasts drag-popup${drag.dragging ? " is-dragging" : ""}`}
+    >
       {items.map((n) => {
         const task = n.taskId ? listTasks().find((t) => t.id === n.taskId) : null;
         const place = task ? taskPlace(task) : null;

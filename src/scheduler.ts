@@ -560,6 +560,35 @@ export function onNotification(l: NotifListener): () => void {
   return () => listeners.delete(l);
 }
 
+/* ---- follow-up watch: keep an eye on a task until it reaches a terminal state ---- */
+export interface FollowWatch {
+  title: string;
+  status: TaskStatus;
+  lastRunAt?: number;
+}
+
+export interface FollowNotice {
+  kind: "completed" | "failed" | "cancelled" | "ran";
+  title: string;
+  done: boolean;
+}
+
+export function followTaskTick(
+  watch: FollowWatch,
+  t: Pick<ScheduledTask, "title" | "status" | "lastRunAt"> | undefined
+): { notice: FollowNotice | null; watch: FollowWatch | null } {
+  if (!t) return { notice: null, watch: null };
+  const next: FollowWatch = { title: t.title, status: t.status, lastRunAt: t.lastRunAt };
+  if (watch.status === t.status && watch.lastRunAt === t.lastRunAt) return { notice: null, watch: next };
+  if (t.status === "completed") return { notice: { kind: "completed", title: t.title, done: true }, watch: null };
+  if (t.status === "failed") return { notice: { kind: "failed", title: t.title, done: true }, watch: null };
+  if (t.status === "cancelled") return { notice: { kind: "cancelled", title: t.title, done: true }, watch: null };
+  if (t.lastRunAt != null && t.lastRunAt !== watch.lastRunAt) {
+    return { notice: { kind: "ran", title: t.title, done: false }, watch: next };
+  }
+  return { notice: null, watch: next };
+}
+
 /* change broadcast for live UI refresh (mirrors rooki-media pattern) */
 const CHANGE_EVT = "rooki-scheduler";
 function emitChange() {

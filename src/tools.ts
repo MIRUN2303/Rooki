@@ -39,7 +39,16 @@ import {
   reverseGeocode,
 } from "./weather";
 import { searchImages, type ImageRef, type ResearchMode } from "./research";
-import { parseUiCommand, type UiCommand, type UiResult } from "./uiControl";
+import {
+  parseUiCommand,
+  normalizeUiSize,
+  layoutPanelOf,
+  LAYOUT_PANELS,
+  type UiCommand,
+  type UiResult,
+  type LayoutPanel,
+  type UiSize,
+} from "./uiControl";
 import type { ResearchResult } from "./engine";
 import {
   decideGoal,
@@ -1621,6 +1630,7 @@ const schedTools: ToolDef[] = [
         },
         leadMinutes: num(args.leadMinutes),
         durationMin: num(args.durationMin),
+        metadata: { followed: true },
       });
       if (!task.nextRunAt || task.nextRunAt <= Date.now()) {
         cancelTask(task.id);
@@ -1633,7 +1643,7 @@ const schedTools: ToolDef[] = [
         ok: true,
         verified: true,
         data: { id: task.id, title: task.title, when: task.nextRunAt, recurrence: task.recurrence ?? null, conflict: conflict ? `overlaps "${conflict.conflictingWith.title}" (${conflict.window})` : null, map: mapAttached, place: travelTo || null },
-        summary: `reminder "${task.title}" set for ${task.nextRunAt ? new Date(task.nextRunAt).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : describeTrigger(task.trigger)}${mapAttached ? ` — map link attached${travelTo ? ` for ${travelTo}` : ""}` : ""}${conflict ? ` - note: ${conflict.conflictingWith.title} already occupies around that time` : ""}`,
+        summary: `reminder "${task.title}" set for ${task.nextRunAt ? new Date(task.nextRunAt).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : describeTrigger(task.trigger)}${mapAttached ? ` — map link attached${travelTo ? ` for ${travelTo}` : ""}` : ""}${conflict ? ` - note: ${conflict.conflictingWith.title} already occupies around that time` : ""} — I'll keep watching it and let you know when it's done`,
       };
     },
     render: (d) => JSON.stringify(d),
@@ -1964,21 +1974,51 @@ let lastImagesQuery = "";
 const uiTools: ToolDef[] = [
   {
     name: "ui.control",
-    desc: "control app interface tabs/panels: args {action: 'show'|'close'|'toggle', target: 'research'|'images'|'calendar'|'map'|'settings'|'chart'|'media'|'all', view?: 'month'|'day'|'reminders'|'schedules'} - switch to research/images tab, open calendar (month/day view or reminders/schedules list), map/settings, close panels",
+    desc: "control app interface tabs/panels, which are shown/closed, active tab and each panel's size: args {action: 'show'|'close'|'toggle'|'resize', target: 'research'|'images'|'calendar'|'map'|'settings'|'chart'|'media'|'all', view?: 'month'|'day'|'reminders'|'schedules', size?: 'compact'|'medium'|'wide'|'full', sizes?: {research?:size, images?:size, calendar?:size, map?:size, chart?:size, media?:size}} - open/close/switch panels, make a panel compact/medium/wide/full, or arrange several panel sizes at once with sizes",
     permission: "auto",
     run: async (args) => {
+      if (typeof window === "undefined" || typeof CustomEvent === "undefined") {
+        const msg = "Interface control is only available in the app.";
+        return { ok: false, error: msg, summary: msg, unsupported: true };
+      }
+      const send = (command: UiCommand): UiResult | undefined => {
+        const detail: { command: UiCommand; result?: UiResult } = { command };
+        window.dispatchEvent(new CustomEvent("rooki-ui", { detail }));
+        return detail.result;
+      };
+      /* batch arrangement: sizes map resizes several panels in one call */
+      const rawSizes = args?.sizes;
+      if (rawSizes && typeof rawSizes === "object" && !Array.isArray(rawSizes)) {
+        const entries = Object.entries(rawSizes as Record<string, unknown>);
+        const applied: Partial<Record<LayoutPanel, UiSize>> = {};
+        for (const [k, v] of entries) {
+          const panel = layoutPanelOf(k);
+          const size = normalizeUiSize(v);
+          if (panel && size) applied[panel] = size;
+        }
+        if (!Object.keys(applied).length) {
+          const msg = `I couldn't read those panel sizes. Use ${LAYOUT_PANELS.join(", ")} with compact/medium/wide/full.`;
+          return { ok: false, error: msg, summary: msg, unsupported: true };
+        }
+        let state: UiResult["state"];
+        for (const [panel, size] of Object.entries(applied) as [LayoutPanel, UiSize][]) {
+          const r = send({ action: "resize", target: panel, size });
+          if (r && !r.ok) {
+            const msg = r.message || r.error || "I couldn't resize that panel.";
+            return { ok: false, error: r.error ?? msg, summary: msg };
+          }
+          state = r?.state ?? state;
+        }
+        const parts = (Object.entries(applied) as [LayoutPanel, UiSize][]).map(([p, s]) => `${p} ${s}`);
+        const summary = `Arranged panel sizes: ${parts.join(", ")}.`;
+        return { ok: true, verified: true, data: { action: "resize", sizes: applied, state }, summary };
+      }
       const cmd = parseUiCommand(args);
       if (!cmd) {
         const msg = "I couldn't tell which tab or panel to control.";
         return { ok: false, error: msg, summary: msg, unsupported: true };
       }
-      if (typeof window === "undefined" || typeof CustomEvent === "undefined") {
-        const msg = "Interface control is only available in the app.";
-        return { ok: false, error: msg, summary: msg, unsupported: true };
-      }
-      const detail: { command: UiCommand; result?: UiResult } = { command: cmd };
-      window.dispatchEvent(new CustomEvent("rooki-ui", { detail }));
-      const r = detail.result;
+      const r = send(cmd);
       if (!r) {
         const msg = "I can't control the interface right now.";
         return { ok: false, error: msg, summary: msg, unsupported: true };
@@ -1990,13 +2030,13 @@ const uiTools: ToolDef[] = [
       return {
         ok: true,
         verified: true,
-        data: { action: cmd.action, target: cmd.target, view: cmd.view, state: r.state },
+        data: { action: cmd.action, target: cmd.target, view: cmd.view, size: cmd.size, state: r.state },
         summary: r.message,
       };
     },
     render: (d) => {
-      const r = d as { action?: string; target?: string; view?: string };
-      return `${r.action ?? "show"} ${r.target ?? ""}${r.view ? ` (${r.view})` : ""}`.trim();
+      const r = d as { action?: string; target?: string; view?: string; size?: string };
+      return `${r.action ?? "show"} ${r.target ?? ""}${r.view ? ` (${r.view})` : ""}${r.size ? ` [${r.size}]` : ""}`.trim();
     },
   },
   {

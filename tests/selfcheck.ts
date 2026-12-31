@@ -725,4 +725,36 @@ assert(!rs.imageIsRelevant("water cycle diagram", { title: "Diagram of a plant c
 assert(rs.imageIsRelevant("water cycle diagram", { title: "Photo", pageTitle: "The Water Cycle for Kids" }), "page title counts for relevance");
 assert(!vc.isMicLive() && !vc.isRecording(), "voice state starts honestly not listening");
 
+/* ---- draggable popup clamp keeps the card inside its host ---- */
+const dr = await import("../src/draggable");
+const bnd = { left: 0, top: 0, right: 800, bottom: 600 };
+const clamped = dr.clampTranslate({ left: 100, top: 100, width: 200, height: 100 }, 1000, -500, bnd);
+assert(clamped.x === 500 && clamped.y === -100, `drag clamps to bounds (${clamped.x},${clamped.y})`);
+const free = dr.clampTranslate({ left: 100, top: 100, width: 200, height: 100 }, 20, 30, bnd);
+assert(free.x === 20 && free.y === 30, "drag inside bounds moves freely");
+
+/* ---- follow-up watch notifies once on terminal state ---- */
+const w0 = { title: "report", status: "scheduled" as const, lastRunAt: undefined };
+const f1 = sc.followTaskTick(w0, { title: "report", status: "scheduled", lastRunAt: undefined });
+assert(f1.notice === null && f1.watch !== null, "unchanged followed task stays quiet");
+const f2 = sc.followTaskTick(f1.watch, { title: "report", status: "completed", lastRunAt: 123 });
+assert(f2.notice?.kind === "completed" && f2.notice.done && f2.watch === null, "completed task notifies and stops watching");
+assert(sc.followTaskTick(w0, undefined).watch === null, "deleted task stops watching");
+
+/* ---- AI-adjustable layout: per-panel size variants + arrangement ---- */
+assert(ui.normalizeUiSize("wide") === "wide" && ui.normalizeUiSize("maximized") === "full" && ui.normalizeUiSize("slim") === "compact", "size aliases normalize");
+const sizedCmd = ui.parseUiCommand({ action: "show", target: "calendar", size: "wide" });
+assert(sizedCmd?.target === "calendar" && sizedCmd.action === "show" && sizedCmd.size === "wide", "structured size rides along with show");
+const resizeCmd = ui.parseUiCommand({ target: "map", size: "compact" });
+assert(resizeCmd?.action === "resize" && resizeCmd.size === "compact", "bare size arg resizes target");
+assert(ui.parseSizePhrase("make the calendar wide")?.size === "wide" && ui.parseSizePhrase("make the calendar wide")?.target === "calendar", "size phrase targets calendar");
+assert(ui.parseSizePhrase("resize the song panel to full")?.target === "media" && ui.parseSizePhrase("resize the song panel to full")?.size === "full", "song maps to media and full size");
+assert(ui.parseUiPhrase("show the map compact")?.size === "compact" && ui.parseUiPhrase("show the map compact")?.action === "show", "show phrase carries trailing size");
+assert(ui.parseUiPhrase("show research on climate change") === null, "size parsing does not hijack research topic");
+assert(ui.layoutPanelOf("sched") === "calendar" && ui.sizeForPanel({ calendar: "wide" }, "calendar") === "wide" && ui.sizeForPanel({}, "map") === "medium", "layout size lookup with medium default");
+ui.saveLayoutSizes({ calendar: "wide", map: "compact", bogus: "full" as never });
+const loadedLayout = ui.loadLayoutSizes();
+assert(loadedLayout.calendar === "wide" && loadedLayout.map === "compact" && !("bogus" in loadedLayout), "layout sizes persist per tab and drop junk");
+ui.saveLayoutSizes({});
+
 console.log("selfcheck OK");

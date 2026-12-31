@@ -104,7 +104,8 @@ import {
 } from "./tools";
 import BootScreen from "./BootScreen";
 import SchedulerPanel, { SchedulerToasts } from "./SchedulerPanel";
-import { startScheduler, listTasks, onNotification } from "./scheduler";
+import { startScheduler, listTasks, getTask, onNotification, followTaskTick } from "./scheduler";
+import type { FollowWatch } from "./scheduler";
 import DailyBriefing, {
   getTimeGreeting,
   isFirstLoginToday,
@@ -138,7 +139,11 @@ import {
 import {
   parseImagePhrase,
   parseUiPhrase,
+  loadLayoutSizes,
+  saveLayoutSizes,
+  sizeForPanel,
   type SchedulerView,
+  type LayoutSizes,
   type UiCommand,
   type UiResult,
   type UiState,
@@ -221,6 +226,7 @@ export default function App() {
   const [mapSeed, setMapSeed] = useState<MapSeed | null>(null);
   const [showBriefing, setShowBriefing] = useState(false);
   const [briefingData, setBriefingData] = useState<BriefingData | null>(null);
+  const [layoutSizes, setLayoutSizes] = useState<LayoutSizes>(() => loadLayoutSizes());
 
   const uiRef = useRef<UiState>({
     researchOpen: false,
@@ -232,6 +238,7 @@ export default function App() {
     settingsOpen: false,
     hasChart: false,
     hasMedia: false,
+    sizes: {},
   });
   uiRef.current = {
     researchOpen,
@@ -243,6 +250,7 @@ export default function App() {
     settingsOpen,
     hasChart: !!chart,
     hasMedia: !!media,
+    sizes: layoutSizes,
   };
 
   const langRef = useRef<Lang>("en");
@@ -264,6 +272,8 @@ export default function App() {
   const turnRef = useRef(false);
   const pendingRef = useRef<string[]>([]);
   const goalRef = useRef<GoalSession | null>(null);
+  const followedTasksRef = useRef<Map<string, FollowWatch>>(new Map());
+  const lastReminderRef = useRef<Map<string, number>>(new Map());
   const lastUserRef = useRef<string>("");
   const lastResearchRef = useRef<ResearchResult | null>(null);
   const sessionNotesRef = useRef<string[]>([]);
@@ -411,6 +421,9 @@ export default function App() {
   useEffect(() => {
     if (!booted) return;
     return onNotification((n) => {
+      if (n.taskId) lastReminderRef.current.set(n.taskId, Date.now());
+      const note = `${n.missed ? "Missed" : "Reminder"}: ${n.title}${n.message ? ` — ${n.message}` : ""}`;
+      window.rookiDesktop?.notify({ text: note });
       playAlarm();
       if (!speakOn) return;
       const lang = langRef.current;
@@ -421,6 +434,54 @@ export default function App() {
         speakQueued(line, lang, () => resetRecord());
       }, 900);
     });
+  }, [booted, speakOn]);
+
+  /* follow-up watch: keep an eye on tasks ROOKI created until they finish */
+  const followTask = (id: string, title?: string) => {
+    const t = getTask(id);
+    followedTasksRef.current.set(id, {
+      title: t?.title ?? title ?? "Task",
+      status: t?.status ?? "scheduled",
+      lastRunAt: t?.lastRunAt,
+    });
+  };
+
+  useEffect(() => {
+    if (!booted) return;
+    for (const t of listTasks({ status: ["scheduled", "snoozed", "running"] })) {
+      if (t.metadata?.followed === true && !followedTasksRef.current.has(t.id)) followTask(t.id, t.title);
+    }
+    const iv = setInterval(() => {
+      const map = followedTasksRef.current;
+      for (const [id, watch] of [...map.entries()]) {
+        const out = followTaskTick(watch, getTask(id));
+        if (out.watch) map.set(id, out.watch);
+        else map.delete(id);
+        if (!out.notice) continue;
+        const zh = langRef.current === "zh";
+        const title = out.notice.title;
+        const text =
+          out.notice.kind === "completed"
+            ? zh ? `任务已完成：${title}` : `Task completed: ${title}`
+            : out.notice.kind === "failed"
+              ? zh ? `任务失败：${title}` : `Task failed: ${title}`
+              : out.notice.kind === "cancelled"
+                ? zh ? `任务已取消：${title}` : `Task cancelled: ${title}`
+                : zh ? `任务已运行：${title}` : `Task ran: ${title}`;
+        pushMsg({ role: "ai", text, accent: STATE_COLORS.completed.accent });
+        floatConversation("", text, "completed");
+        const justReminded = Date.now() - (lastReminderRef.current.get(id) ?? 0) < 8000;
+        if (!justReminded) {
+          window.rookiDesktop?.notify({ text });
+          if (speakOn) {
+            resetRecord();
+            speakQueued(text, langRef.current, () => resetRecord());
+          }
+        }
+      }
+    }, 2000);
+    return () => clearInterval(iv);
+    /* eslint-disable-next-line react-hooks/exhaustive-deps */
   }, [booted, speakOn]);
 
   /* daily briefing — first login of day only */
@@ -626,7 +687,13 @@ export default function App() {
       };
       const before = active(cur);
       let error: string | null = null;
-      if (action === "close") close();
+      if (action === "resize") {
+        /* size-only command: keep visibility as-is, just restyle the panel */
+        if (cur.sizes[target as keyof LayoutSizes] === d.command.size) {
+          d.result = { ok: true, message: `${label(target)} is already ${d.command.size} size.`, state: cur };
+          return;
+        }
+      } else if (action === "close") close();
       else if (action === "toggle") {
         if (before) close();
         else error = show();
@@ -641,13 +708,22 @@ export default function App() {
         next.stackTab = next.researchOpen ? "research" : next.mapOpen ? "map" : "research";
       if (!next.mapOpen && next.stackTab === "map")
         next.stackTab = next.researchOpen ? "research" : next.schedOpen ? "sched" : "research";
+      const sized =
+        d.command.size &&
+        (target === "research" || target === "images" || target === "calendar" || target === "map" || target === "chart" || target === "media")
+          ? target
+          : null;
+      if (sized && d.command.size) next.sizes = { ...cur.sizes, [sized]: d.command.size };
       const after = active(next);
-      const ok = action === "close" ? !after : action === "show" ? after : after !== before;
+      const ok =
+        action === "resize" ? !!sized : action === "close" ? !after : action === "show" ? after : after !== before;
       let message = "";
       if (!ok) message = "That didn't work.";
+      else if (action === "resize")
+        message = `Set ${label(target)} to ${d.command.size} size${sized && !before ? " (it opens at that size next time it's shown)" : ""}.`;
       else if (action === "close") message = target === "all" ? "Closed all panels." : `Closed ${label(target)}.`;
       else if (action === "toggle") message = `${after ? "Opened" : "Closed"} ${label(target)}.`;
-      else if (target === "research" || target === "images") message = `Switched to ${label(target)}.`;
+      else if (target === "research" || target === "images") message = `Switched to ${label(target)}${d.command.size ? ` (${d.command.size} size)` : ""}.`;
       else if (target === "calendar") {
         const v = d.command.view;
         message =
@@ -660,11 +736,12 @@ export default function App() {
                 : v === "schedules"
                   ? "Opened your schedules."
                   : "Opened the calendar.";
+        if (d.command.size) message += ` Size: ${d.command.size}.`;
       }
-      else if (target === "map") message = "Opened the map.";
+      else if (target === "map") message = `Opened the map.${d.command.size ? ` Size: ${d.command.size}.` : ""}`;
       else if (target === "settings") message = "Opened settings.";
-      else if (target === "chart") message = "Showing the chart.";
-      else message = "Showing the media player.";
+      else if (target === "chart") message = `Showing the chart.${d.command.size ? ` Size: ${d.command.size}.` : ""}`;
+      else message = `Showing the media player.${d.command.size ? ` Size: ${d.command.size}.` : ""}`;
       const wasResearchOpen = cur.researchOpen;
       uiRef.current = next;
       if (next.researchOpen !== cur.researchOpen) setResearchOpen(next.researchOpen);
@@ -674,6 +751,10 @@ export default function App() {
       if (next.dataOpen !== cur.dataOpen) setDataOpen(next.dataOpen);
       if (next.mediaOpen !== cur.mediaOpen) setMediaOpen(next.mediaOpen);
       if (next.settingsOpen !== cur.settingsOpen) setSettingsOpen(next.settingsOpen);
+      if (next.sizes !== cur.sizes) {
+        setLayoutSizes(next.sizes);
+        saveLayoutSizes(next.sizes);
+      }
       if (wasResearchOpen && !next.researchOpen) setResearchActive(false);
       d.result = { ok, message, error: ok ? undefined : "The interface didn't change.", state: next };
     };
@@ -1625,6 +1706,14 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
     const diagramRun = runs.find((r) => r.tool === "diagram.build");
     if (diagramRun?.ok && diagramRun.data) showDiagram(diagramRun.data as DiagramView);
 
+    /* ROOKI-created tasks are followed until completion */
+    for (const r of runs) {
+      if (r.tool === "scheduler.create" && r.ok && r.data && typeof r.data === "object") {
+        const d = r.data as { id?: unknown; title?: unknown };
+        if (typeof d.id === "string") followTask(d.id, typeof d.title === "string" ? d.title : undefined);
+      }
+    }
+
     /* attach research sources/stats to the message when this turn researched */
     let extra: Partial<Omit<Message, "id" | "text" | "role">> = {};
     if (runs.some((r) => r.tool === "web.search" || r.tool === "web.followup")) {
@@ -1795,10 +1884,16 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
       return;
     }
     goalRef.current = null;
-    if (out.status === "done") quickReply(out.summary);
-    else if (out.status === "cancelled") quickReply(lang === "zh" ? "\u5df2\u505c\u6b62\u3002" : "Stopped.");
-    else if (out.status === "failed") quickReply(`I couldn't finish it: ${out.summary}`);
-    else quickReply(out.summary);
+    const finalLine =
+      out.status === "done"
+        ? out.summary
+        : out.status === "cancelled"
+          ? lang === "zh" ? "\u5df2\u505c\u6b62\u3002" : "Stopped."
+          : out.status === "failed"
+            ? `I couldn't finish it: ${out.summary}`
+            : out.summary;
+    window.rookiDesktop?.notify({ text: out.status === "done" ? `Task completed: ${finalLine}` : finalLine });
+    quickReply(finalLine);
   };
 
   const matchFastCommand = (raw: string, lang: Lang): { run: () => Promise<void> } | null => {
@@ -1918,7 +2013,12 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
         run: async () => {
           const r = await executeTool(
             toolByName("ui.control") as ToolDef,
-            { action: uiCmd.action, target: uiCmd.target, ...(uiCmd.view ? { view: uiCmd.view } : {}) },
+            {
+              action: uiCmd.action,
+              target: uiCmd.target,
+              ...(uiCmd.view ? { view: uiCmd.view } : {}),
+              ...(uiCmd.size ? { size: uiCmd.size } : {}),
+            },
             deps()
           );
           quickReply(r.summary || r.error || (r.ok ? "Done." : "Couldn't do that."));
@@ -2336,6 +2436,7 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
         <div
           className={`panel-stack${researchOpen || schedOpen || mapOpen ? " on" : ""}`}
           data-tab={stackTab}
+          data-size={sizeForPanel(layoutSizes, stackTab === "sched" ? "calendar" : stackTab)}
         >
         <div
           className={`carousel-tabs dock-tabs${(researchOpen ? 2 : 0) + (schedOpen ? 1 : 0) + (mapOpen ? 1 : 0) >= 4 ? " compact" : ""}`}
@@ -2455,7 +2556,7 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
           {mapOpen && <MapPanel seed={mapSeed} onClose={() => setMapOpen(false)} />}
         </div>
 
-      <div className="panel-stack left">
+      <div className="panel-stack left" data-size={sizeForPanel(layoutSizes, mediaOpen ? "media" : "chart")}>
         <DataPanel
           open={dataOpen}
           chart={chart}

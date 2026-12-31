@@ -8280,3 +8280,29 @@ button { -webkit-tap-highlight-color: transparent; }
   .settings-nav-status { display: none; }
   .set-grid { grid-template-columns: 1fr; }
 }
+
+/* draggable floating popups: drag by body, controls keep click behavior */
+.drag-popup {
+  cursor: grab;
+  touch-action: none;
+  will-change: transform;
+}
+.drag-popup.is-dragging {
+  cursor: grabbing;
+  user-select: none;
+}
+.drag-popup button,
+.drag-popup a,
+.drag-popup input,
+.drag-popup select,
+.drag-popup textarea {
+  cursor: pointer;
+}
+
+/* AI-adjustable panel size variants (per tab, set via ui.control size / sizes) */
+.panel-stack[data-size="compact"] { width: clamp(250px, 20vw, 310px) !important; }
+.panel-stack.left[data-size="compact"] { width: clamp(250px, 20vw, 310px) !important; }
+.panel-stack[data-size="wide"] { width: clamp(380px, 34vw, 540px) !important; }
+.panel-stack.left[data-size="wide"] { width: clamp(380px, 34vw, 540px) !important; }
+.panel-stack[data-size="full"] { width: clamp(460px, 44vw, 720px) !important; }
+.panel-stack.left[data-size="full"] { width: clamp(460px, 44vw, 720px) !important; }
