@@ -2278,7 +2278,6 @@ canvas {
   aspect-ratio: 1;
   display: grid;
   place-items: center;
-  cursor: pointer;
   filter: drop-shadow(0 0 42px rgba(139, 92, 246, 0.26));
 }
 .boot-glyph::before {

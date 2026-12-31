@@ -245,6 +245,46 @@ const memBefore = mem.loadMemories().length;
 mem.rememberExchange({ memoryOn: true } as never, "my password is hunter2", "noted");
 assert(mem.loadMemories().length === memBefore, "password exchange is not stored in memory");
 
+/* ---- memory + identity system ---- */
+const baseSettings = mem.loadSettings();
+assert(
+  mem.loadPermanent().some((p) => p.text === `The user's name is ${baseSettings.masterName}.`),
+  "loadSettings seeds permanent identity"
+);
+assert(mem.detectIdentityUpdate("my name is Arjun")?.masterName === "Arjun", "my name is X parsed");
+assert(mem.detectIdentityUpdate("change my name to Arjun")?.masterName === "Arjun", "change my name to X parsed");
+assert(mem.detectIdentityUpdate("call me Boss")?.nickname === "Boss", "call me X parsed as nickname");
+assert(mem.detectIdentityUpdate("I am your creator and master") === null, "statement is not parsed as a name");
+let renamed = "";
+const rememberTool = tl.toolByName("memory.remember")!;
+const trName = await tl.executeTool(
+  rememberTool,
+  { content: "my name is Arjun" },
+  { settings: baseSettings, onNameChange: (n: string) => void (renamed = n) } as never
+);
+assert(trName.ok && renamed === "Arjun", "memory.remember name change updates settings callback");
+const trNick = await tl.executeTool(
+  rememberTool,
+  { content: "call me Boss" },
+  { settings: baseSettings } as never
+);
+assert(
+  trNick.ok && mem.loadMemories().some((m) => m.meta?.key === "nickname" && /Boss/.test(m.text)),
+  "nickname stored as durable identity memory"
+);
+assert(mem.memoryRecall("nickname").some((m) => /nickname/i.test(m.text)), "nickname recalled");
+assert(mem.memoryRecall("name").some((m) => /user's name is/i.test(m.text)), "permanent identity recalled");
+const expSave = mem.storeSmartMemory("I am your creator and master.", { explicit: true });
+assert(
+  !!expSave?.item && expSave.item.text.includes("creator and master") && expSave.item.meta?.memoryType === "permanent",
+  "explicit save stores a durable fact"
+);
+const memCtx = mem.retrieveContext("anything", baseSettings);
+assert(memCtx.perm.length >= 2, "permanent identity in retrieved context");
+assert(mem.compactMemory(memCtx).includes("nickname"), "compact memory includes nickname identity");
+const trRecall = await tl.executeTool(tl.toolByName("memory.recall")!, { query: "user name" }, {} as never);
+assert(trRecall.ok && JSON.stringify(trRecall.data).includes("The user's name is"), "memory.recall includes permanent identity");
+
 /* ---- model analysis must never be spoken as the reply ---- */
 assert(pl.isMetaResponse("User asked 'Can you hear me?' which could mean checking audio capability"), "thinking leak rejected");
 assert(pl.isMetaResponse("Clarifying the user's intent since ambiguous"), "clarification analysis rejected");

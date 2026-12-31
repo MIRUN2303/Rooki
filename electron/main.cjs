@@ -155,23 +155,11 @@ function createMainWindow() {
     unresponsive = false;
   });
 
-  // The React BootScreen (countdown + loading bar) IS the loading screen.
-  // In dev we may hit vite before it finishes booting — retry until it serves.
-  if (IS_DEV) {
-    const loadDev = () => {
-      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.loadURL("http://localhost:5173").catch(() => {});
-    };
-    let retry = null;
-    mainWindow.webContents.on("did-fail-load", (_e, _code, _desc, _url, isMainFrame) => {
-      if (app.isQuitting || !isMainFrame) return;
-      clearTimeout(retry);
-      retry = setTimeout(loadDev, 250);
-    });
-    mainWindow.webContents.on("did-finish-load", () => clearTimeout(retry));
-    loadDev();
-  } else {
-    mainWindow.loadFile(path.join(getRoot(), "dist", "index.html"));
-  }
+  // Local splash first — paints instantly, then navigates to the app itself
+  // once Vite (dev) and the TinyASR model checks report real progress.
+  mainWindow.loadFile(path.join(getRoot(), "public", "loading.html"), {
+    query: { dev: IS_DEV ? "1" : "0" },
+  });
 }
 
 // ---------------------------------------------------------------------------

@@ -1,6 +1,8 @@
 /* Intent detection, simulated research engine, and canned data packs.
    Everything is bilingual [en, zh]; the UI picks the side matching the input. */
 
+import { detectIdentityUpdate } from "./memory";
+
 export type Lang = "en" | "zh";
 export type Bi = { en: string; zh: string };
 export const bi = (en: string, zh: string): Bi => ({ en, zh });
@@ -73,9 +75,12 @@ export function detectIntent(raw: string): Intent {
     return "sources";
   if (/(comparison|compare|\bvs\.?|versus|chart|graph|pie|donut|percentage|percent|breakdown|图表|对比|比较|哪个更好|饼图|占比|比例|百分比)/.test(t))
     return "compare";
-  if (/(remember that|note that|remember this|记住|记下|记得这个)/.test(t))
+  if (
+    detectIdentityUpdate(raw) ||
+    /(?:^|\b)(?:remember\s+(?!me\b|us\b)|note that|save (?:it|this|that)?\s*(?:to|in|into)?\s*(?:your\s+|the\s+)?memory|store (?:it|this|that)\s+in\s+(?:your\s+)?memory|keep (?:this|it) in mind)|记住|记下|记得这个|存到记忆|保存到记忆/.test(t)
+  )
     return "remember";
-  if (/(what do you remember|what did i tell you|recall|remembered|你记得|记住了什么|你记住了)/.test(t))
+  if (/(what do you remember|do you remember|what did i tell you|what's my name|recall|remembered|你记得|记住了什么|你记住了)/.test(t))
     return "recall";
   if (/(who am i|who is your master|who is my|my name|我是谁|你的主人|我叫)/.test(t))
     return "whoami";
@@ -172,7 +177,11 @@ export function openReply(kind: "youtube" | "music", query: string, lang: Lang):
 /* strip the command words so "remember that X" -> "X" */
 export function rememberPayload(text: string): string {
   return text
-    .replace(/^(remember that|note that|remember this|remember|记住|记下|请记住|帮我记住)[:,]?\s*/i, "")
+    .replace(
+      /^(?:please\s+)?(?:save (?:it|this|that)?\s*(?:to|in|into)?\s*(?:your\s+|the\s+)?memory|store (?:it|this|that)\s+in\s+(?:your\s+)?memory|keep (?:this|it) in mind|remember that|note that|remember this|remember|记住|记下|请记住|帮我记住)[:,]?\s*/i,
+      ""
+    )
+    .replace(/^that\s+/i, "")
     .replace(/\s+$/g, "")
     .trim();
 }

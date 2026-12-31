@@ -164,13 +164,15 @@ function migrate(raw: Partial<Record<string, unknown>>): Settings {
 }
 
 export function loadSettings(): Settings {
+  let s: Settings;
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
-    if (!raw) return { ...DEFAULT_SETTINGS, providers: { ...DEFAULT_SETTINGS.providers } };
-    return migrate(JSON.parse(raw) as Partial<Record<string, unknown>>);
+    s = raw ? migrate(JSON.parse(raw) as Partial<Record<string, unknown>>) : { ...DEFAULT_SETTINGS, providers: { ...DEFAULT_SETTINGS.providers } };
   } catch {
-    return { ...DEFAULT_SETTINGS, providers: { ...DEFAULT_SETTINGS.providers } };
+    s = { ...DEFAULT_SETTINGS, providers: { ...DEFAULT_SETTINGS.providers } };
   }
+  syncPermanent(s); /* identity is always seeded from settings, even before any save */
+  return s;
 }
 
 export function saveSettings(s: Settings) {
@@ -208,11 +210,70 @@ function savePermanent(items: PermanentItem[]) {
 
 /* re-seed identity facts from Settings — voice can never alter these */
 export function syncPermanent(settings: Settings) {
-  const want: PermanentItem[] = [
-    { kind: "name", text: `The assistant's name is ${settings.assistantName}.` },
-    { kind: "name", text: `The user's name is ${settings.masterName}.` },
-  ];
-  savePermanent(want);
+  const assistant = settings.assistantName.trim() || DEFAULT_SETTINGS.assistantName;
+  const master = settings.masterName.trim() || DEFAULT_SETTINGS.masterName;
+  savePermanent([
+    { kind: "name", text: `The assistant's name is ${assistant}.` },
+    { kind: "name", text: `The user's name is ${master}.` },
+  ]);
+}
+
+/* ---- identity updates said in chat ("my name is X", "call me Y") ---- */
+
+export interface IdentityUpdate {
+  masterName?: string;
+  nickname?: string;
+}
+
+function cleanIdentityValue(raw: string): string {
+  let v = raw.trim().replace(/^["'“”‘’`]+|["'“”‘’`.!?,;:]+$/g, "").trim();
+  v = v.split(/\s+(?:and|but|please|ok|okay)\b/i)[0].replace(/[.!?,;:]+$/g, "").trim();
+  if (!v || v.length > 40 || /[\r\n]/.test(v) || SECRET_RE.test(v)) return "";
+  return v;
+}
+
+/* deterministic identity parse; returns null unless the whole message is a
+   name change / nickname statement, so ordinary sentences never rename the user */
+export function detectIdentityUpdate(text: string): IdentityUpdate | null {
+  const raw = String(text ?? "").trim().replace(/[.!?。！？]+$/g, "").trim();
+  if (!raw) return null;
+  const t = raw.toLowerCase();
+
+  const name =
+    raw.match(/^(?:please\s+)?(?:my name(?:'s| is)|(?:change|set|update|rename)\s+my name\s+to|you can call me by name)\s+(.+)$/i) ||
+    raw.match(/^(?:please\s+)?(?:i am|i'm)\s+called\s+(.+)$/i) ||
+    raw.match(/^(?:please\s+)?(?:我叫|我的名字(?:是|叫)|把我的?名字(?:改成|设为|设置为))\s*(.+)$/);
+  if (name) {
+    const v = cleanIdentityValue(name[1]);
+    if (v && !/(?:your creator|your master|your boss|a |an |the )/i.test(v)) return { masterName: v };
+  }
+
+  /* bare "I am X" only when X looks like a proper name (capitalized, 1-2 words) */
+  const bare = raw.match(/^(?:I am|I'm)\s+([A-Z][A-Za-z'-]{1,19}(?:\s+[A-Z][A-Za-z'-]{1,19})?)$/);
+  if (bare) {
+    const v = cleanIdentityValue(bare[1]);
+    if (v) return { masterName: v };
+  }
+
+  const nick =
+    raw.match(/^(?:please\s+)?(?:call me|my nickname(?:'s| is)|i go by|(?:you can )?refer to me as)\s+(.+)$/i) ||
+    raw.match(/^(?:请)?(?:叫我|我的昵称(?:是|叫)|你可以叫我)\s*(.+)$/);
+  if (nick) {
+    const v = cleanIdentityValue(nick[1]);
+    if (v) return { nickname: v };
+  }
+  return null;
+}
+
+export function saveNickname(nickname: string): MemoryItem {
+  return upsertMemory("fact", `The user's nickname is ${nickname} — call them "${nickname}".`, {
+    memoryType: "permanent",
+    category: "identity",
+    key: "nickname",
+    source: "explicit",
+    confidence: "0.95",
+    scope: "global",
+  });
 }
 
 export function loadMemories(): MemoryItem[] {
@@ -253,19 +314,27 @@ export function clearMemories() {
    active records beat inactive, newest first */
 export function memoryRecall(query: string, limit = 5): MemoryItem[] {
   const words = query.toLowerCase().split(/\W+/).filter((w) => w.length > 2);
-  return loadMemories()
-    .filter(
-      (m) =>
-        words.length === 0 ||
-        words.some((w) => m.text.toLowerCase().includes(w)) ||
-        words.some((w) => `${m.meta?.category ?? ""} ${m.meta?.key ?? ""}`.toLowerCase().includes(w))
-    )
+  const matches = (text: string, meta?: Record<string, string>) =>
+    words.length === 0 ||
+    words.some((w) => text.toLowerCase().includes(w)) ||
+    words.some((w) => `${meta?.category ?? ""} ${meta?.key ?? ""}`.toLowerCase().includes(w));
+  const perm: MemoryItem[] = loadPermanent()
+    .filter((p) => matches(p.text))
+    .map((p, i) => ({
+      id: -(i + 1),
+      kind: p.kind,
+      text: p.text,
+      ts: 0,
+      meta: { category: "identity", key: "permanent", memoryType: "permanent", source: "settings", active: "true" },
+    }));
+  const rest = loadMemories()
+    .filter((m) => matches(m.text, m.meta))
     .sort((a, b) => {
       const aAct = a.meta?.active !== "false" ? 1 : 0;
       const bAct = b.meta?.active !== "false" ? 1 : 0;
       return bAct - aAct || b.ts - a.ts;
-    })
-    .slice(0, limit);
+    });
+  return [...perm, ...rest].slice(0, limit);
 }
 
 /* last selected video/music entry (newest first) */
@@ -437,8 +506,9 @@ export function retrieveContext(text: string, settings: Settings): MemoryContext
         case "name":
           return true;
         case "pref":
-        case "fact":
           return overlap || m.id === newestDurable;
+        case "fact":
+          return overlap || m.meta?.category === "identity" || m.id === newestDurable;
         case "result":
         case "request":
         case "content":
@@ -499,6 +569,10 @@ export function compactMemory(ctx: MemoryContext, limit = 3): string {
     seen.add(k);
     return true;
   });
+  /* durable identity notes (nickname, language) always ride along */
+  uniq
+    .filter((m) => m.kind === "fact" && m.meta?.category === "identity" && m.meta?.key !== "language")
+    .forEach((m) => lines.push(`- ${truncate(m.text, 140)}`));
 
   const section = (title: string, items: MemoryItem[], cap: number) => {
     if (!items.length) return;
@@ -688,6 +762,12 @@ function prefKey(category: string, text: string): string {
   return words[words.length - 1] ?? "general";
 }
 
+function noteKey(text: string): string {
+  let h = 0;
+  for (let i = 0; i < text.length; i++) h = (h * 31 + text.charCodeAt(i)) | 0;
+  return Math.abs(h).toString(36);
+}
+
 /* entity name: after "called/named/name is", else the first proper-noun
    token (all-caps or capitalized word that is not a stopword) */
 function entityOf(text: string): string {
@@ -711,8 +791,12 @@ export function classifyMemory(text: string): MemoryDecision {
   if (SECRET_RE.test(t)) return ignore(); /* never store credentials */
   if (IGNORE_RE.test(t)) return ignore();
 
-  /* identity — settings-controlled, never written as a memory item */
-  if (/(my name is|call me|i go by|my name's|我叫|我的名字|名字叫|叫我)/.test(t)) {
+  /* identity: nicknames are durable memory; full names are settings-controlled */
+  const idUpd = detectIdentityUpdate(text);
+  if (idUpd?.nickname) {
+    return { action: "store", kind: "fact", category: "identity", key: "nickname", memoryType: "permanent", source: "explicit", confidence: 0.95 };
+  }
+  if (idUpd?.masterName || /(my name is|my name's|我叫|我的名字)/.test(t)) {
     return { action: "store", kind: "name", category: "identity", key: "user_name", memoryType: "permanent", source: "explicit", confidence: 0.98 };
   }
 
@@ -747,15 +831,15 @@ export function classifyMemory(text: string): MemoryDecision {
     return { action: "update", kind: "fact", category: existing.meta?.category ?? "project", key: entity, memoryType: "permanent", source: "explicit", confidence: 0.9, targetId: existing.id };
   }
 
-  /* explicit "remember X" — user asked, so it is stored */
-  if (/(remember|记住|记下|记得要)/.test(t)) {
+  /* explicit "remember / save to memory / note that" — user asked, so it is stored durably */
+  if (/(?:\b(?:remember|note that|keep (?:this|it) in mind)\b|save (?:it|this|that)?\s*(?:to|in|into)?\s*(?:your\s+|the\s+)?memory|store (?:it|this|that)\s+in\s+(?:your\s+)?memory|记住|记下|记得要|存到记忆|保存到记忆)/.test(t)) {
     const category = contentCategory(t);
     const kind: MemoryKind = /(like|love|prefer|enjoy|hate|use|listen to|吃|喜欢|爱)/.test(t) ? "pref" : "fact";
     return {
       action: "store", kind,
       category: kind === "pref" ? category : category === "general" ? "knowledge" : category,
-      key: kind === "pref" ? prefKey(category, t) : entityOf(text) || "knowledge",
-      memoryType: kind === "pref" ? "temporary" : "permanent",
+      key: kind === "pref" ? prefKey(category, t) : `note_${noteKey(t)}`,
+      memoryType: "permanent",
       source: "explicit", confidence: 0.85,
     };
   }
@@ -816,16 +900,24 @@ export function upsertMemory(kind: MemoryKind, text: string, meta: MemoryMeta = 
 /* one-call evaluate-and-store for a user statement.
    Returns null for identity (settings-controlled); otherwise
    { action, item? } — delete removes the matching preference. */
-export function storeSmartMemory(text: string): { action: MemoryDecision["action"]; item?: MemoryItem } | null {
-  const d = classifyMemory(text);
-  if (d.action === "ignore") return { action: "ignore" };
+export function storeSmartMemory(text: string, opts?: { explicit?: boolean }): { action: MemoryDecision["action"]; item?: MemoryItem } | null {
+  const clean = text.trim();
+  if (!clean || SECRET_RE.test(clean)) return null;
+  let d = classifyMemory(clean);
   if (d.kind === "name") return null;
+  if (opts?.explicit && d.action === "ignore") {
+    d = {
+      action: "store", kind: "fact", category: "knowledge", key: `note_${noteKey(clean.toLowerCase())}`,
+      memoryType: "permanent", source: "explicit", confidence: 0.85,
+    };
+  }
+  if (d.action === "ignore") return { action: "ignore" };
   if (d.action === "delete") {
     const removed = forgetMemory(`key:${d.key}`) || forgetMemory(d.key);
     return { action: "delete", item: removed[0] };
   }
-  const item = upsertMemory(d.kind, text, {
-    memoryType: d.memoryType,
+  const item = upsertMemory(d.kind, clean, {
+    memoryType: opts?.explicit ? "permanent" : d.memoryType,
     category: d.category,
     key: d.key,
     source: d.source,
@@ -950,8 +1042,9 @@ export async function retrieveRelevantMemories(
         case "name":
           return true;
         case "pref":
-        case "fact":
           return overlap;
+        case "fact":
+          return overlap || m.meta?.category === "identity";
         case "result":
         case "request":
         case "content":

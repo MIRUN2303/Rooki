@@ -149,22 +149,6 @@ export default function BootScreen({ onComplete }: { onComplete: () => void }) {
   const doneRef = useRef(false);
   const watchdogFired = useRef(false);
   const stopVoiceRef = useRef<(() => void) | null>(null);
-  const introRef = useRef<HTMLDivElement>(null);
-
-  const replayIntro = () => {
-    introRef.current
-      ?.getAnimations?.({ subtree: true })
-      .forEach((a) => {
-        a.cancel();
-        a.play();
-      });
-  };
-
-  /* replay the assistant intro glyph every few seconds while boot waits on STT */
-  useEffect(() => {
-    const iv = setInterval(replayIntro, 5200);
-    return () => clearInterval(iv);
-  }, []);
 
   const patch = (id: string, state: CheckState) =>
     setChecks((prev) => prev.map((c) => (c.id === id ? { ...c, state } : c)));
@@ -321,13 +305,7 @@ export default function BootScreen({ onComplete }: { onComplete: () => void }) {
         </header>
 
         <div className="boot-hero">
-          <div
-            className="boot-glyph"
-            ref={introRef}
-            onClick={replayIntro}
-            title="Replay intro"
-            dangerouslySetInnerHTML={{ __html: INTRO_GLYPH_SVG }}
-          />
+          <div className="boot-glyph" dangerouslySetInnerHTML={{ __html: INTRO_GLYPH_SVG }} />
           <div className="boot-stage-row">
             <span className="boot-pct">{pct}<i>%</i></span>
             <em className="boot-stage">{shownStage}</em>

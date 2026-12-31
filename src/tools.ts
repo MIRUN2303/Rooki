@@ -12,10 +12,13 @@ import {
 import type { ScheduledTask } from "./scheduler";
 import {
   addMemory,
+  detectIdentityUpdate,
   forgetMemory,
   lastResearchResult,
   llmJson,
   memoryRecall,
+  saveNickname,
+  saveSettings,
   storeSmartMemory,
   upsertMemory,
   truncate,
@@ -68,6 +71,8 @@ export interface ToolDeps {
   stopAll: (lang: "en" | "zh") => void;
   /** called after every tool execution (fast path + pipeline + research) */
   onTool?: (name: string, res: ToolResult) => void;
+  /** persist a user name change into Settings (App wires it to saveSettings) */
+  onNameChange?: (name: string) => void;
 }
 
 export interface ToolResult {
@@ -1210,18 +1215,25 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "memory.remember",
-    desc: "store a fact or preference the user states",
+    desc: "store a durable fact, preference, nickname or name change the user states or asks to save",
     permission: "auto",
-    run: async (args) => {
+    run: async (args, deps) => {
       const content = String(args.content ?? "").trim();
       if (!content) return { ok: false, error: "no content", unsupported: true };
-      /* smart store: classifies + updates canonical records; falls back to
-         the old behavior for identity or unclassifiable text (never regresses) */
-      const res = storeSmartMemory(content);
-      if (!res) {
-        addMemory(/name|叫/.test(content) ? "name" : "fact", content);
+      const upd = detectIdentityUpdate(content);
+      if (upd?.masterName) {
+        if (deps.onNameChange) deps.onNameChange(upd.masterName);
+        else saveSettings({ ...deps.settings, masterName: upd.masterName });
         return { ok: true, data: { action: "remembered", content } };
       }
+      if (upd?.nickname) {
+        saveNickname(upd.nickname);
+        return { ok: true, data: { action: "remembered", content } };
+      }
+      /* smart store: classifies + updates canonical records; explicit requests
+         always persist (never refuse), credentials are refused */
+      const res = storeSmartMemory(content, { explicit: true });
+      if (!res) return { ok: false, error: "not stored (secret or empty)" };
       if (res.action === "ignore") {
         addMemory("fact", content);
         return { ok: true, data: { action: "remembered", content } };

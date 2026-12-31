@@ -49,7 +49,9 @@ import {
 import {
   loadSettings,
   saveSettings,
-  addMemory,
+  detectIdentityUpdate,
+  saveNickname,
+  storeSmartMemory,
   clearMemories,
   memoryRecall,
   rememberLanguage,
@@ -142,7 +144,8 @@ import {
 const loc = (b: Bi, lang: Lang) => b[lang];
 
 export default function App() {
-  const [booted, setBooted] = useState(false);
+  /* the Electron splash already ran the real boot checks and hands off with ?booted=1 */
+  const [booted, setBooted] = useState(() => new URLSearchParams(window.location.search).has("booted"));
 
   const LABELS: Record<VoiceState, Bi> = {
     idle: bi("Ready", "就绪"),
@@ -1342,23 +1345,28 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
   };
 
   const doRemember = (raw: string, lang: Lang) => {
-    const payload = rememberPayload(raw);
+    const payload = rememberPayload(raw) || raw.trim();
     if (!payload) {
       answer(lang === "en" ? "Tell me what to remember, e.g. \"Remember that I like jazz.\"" : "请告诉我需要记住什么，例如「记住我喜欢爵士乐」。");
       return;
     }
-    if (/^my name is|^i am|^i'm|我叫|我是/.test(payload.toLowerCase())) {
-      const nm = payload
-        .replace(/^(my name is|i am|i'm|我叫|我是)\s+/i, "")
-        .trim();
-      setSettings((s) => {
-        const next = { ...s, masterName: nm };
-        saveSettings(next);
-        return next;
-      });
-      addMemory("name", `Master's name is ${nm}`);
-    } else {
-      addMemory("fact", payload);
+    const upd = detectIdentityUpdate(raw) ?? detectIdentityUpdate(payload);
+    if (upd?.masterName) {
+      const next = { ...settings, masterName: upd.masterName };
+      setSettings(next);
+      saveSettings(next);
+      answer(rememberedReply(upd.masterName, lang));
+      return;
+    }
+    if (upd?.nickname) {
+      saveNickname(upd.nickname);
+      answer(rememberedReply(upd.nickname, lang));
+      return;
+    }
+    const res = storeSmartMemory(payload, { explicit: true });
+    if (!res) {
+      answer(lang === "en" ? "I won't save that — it looks like a secret." : "这看起来是密码或密钥，我不会保存。");
+      return;
     }
     answer(rememberedReply(payload, lang));
   };
@@ -1483,6 +1491,11 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
       stopAll: (l: Lang) => stopAll(l),
       userText: raw,
       onTool: toolEvent,
+      onNameChange: (name: string) => {
+        const next = { ...settings, masterName: name };
+        setSettings(next);
+        saveSettings(next);
+      },
     };
     const outcome = await runTurn(raw, settings, lang, names, deps);
     if (seq !== turnSeqRef.current) return; /* cancelled by stop/new turn */
@@ -1630,6 +1643,11 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
     stopAll: (l) => stopAll(l),
     userText: raw,
     onTool: toolEvent,
+    onNameChange: (name) => {
+      const next = { ...settings, masterName: name };
+      setSettings(next);
+      saveSettings(next);
+    },
   });
 
   /* a fast-bind confirmation: chat bubble + queued voice (joins the native

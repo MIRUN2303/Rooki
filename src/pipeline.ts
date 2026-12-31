@@ -25,6 +25,11 @@ import {
   retrieveScoredMemories,
   recordExperience,
   classifyMemory,
+  detectIdentityUpdate,
+  loadPermanent,
+  saveNickname,
+  saveSettings,
+  storeSmartMemory,
   upsertMemory,
   truncate,
   anyProviderConfigured,
@@ -824,7 +829,7 @@ RULES:
 - Interface: you CAN control tabs and panels. Requests to show/open/switch/close tabs or panels (research, images, calendar, map, settings, chart, media) -> ui.control {action:"show"|"close",target:"research"|"images"|"calendar"|"map"|"settings"|"chart"|"media"|"all"}. Requests for pictures/images ("show images of X", "show images for this result") -> images.search {query?} (omit query for the last result). Never say you cannot switch tabs or control the screen.
 - Locations: whenever the user names or asks about a real place (city, landmark, address, "where is X", "show X on the map", "I'm in/at X") OR a web search/research result contains a specific location -> call map.locate {query:"X"} directly. No research step, no confirmation; if the place name is garbled by speech, fix the likely spelling and locate it.
 - Time, date, weather, live facts ALWAYS come from tools (system.time, weather.get, web.search) - never invent them.
-- Remember: set shouldRemember true only for durable preferences/facts/projects the user states; never for names or temporary state; never announce it. Never remember passwords, API keys, card/bank numbers or other secrets.
+- Remember: set shouldRemember true for durable preferences, facts, projects, relationships or nicknames the user states, and ALWAYS when the user explicitly asks to remember/save something ("remember...", "save it to your memory...", "note that...") — put the fact in memory_draft.content. For a nickname or name change ("call me X", "my nickname is X", "my name is X", "change my name to X") call memory.remember with parameters:{content:"<the user's words>"}. Never refuse a memory request and never announce it. Never remember passwords, API keys, card/bank numbers or other secrets.
 - References ("it","that","again") resolve from Working/Scheduled state; if nothing fits, one short clarification.
 - Speech-to-text may be noisy: infer the intended meaning and act; never ask the user to repeat because of a garbled word.
 - Greetings and "can you hear me?" -> answer directly in response.
@@ -854,6 +859,22 @@ async function buildContext(text: string, settings: Settings, lang: "en" | "zh",
   const nowTime = sysNow.toLocaleTimeString(lang === "zh" ? "zh-CN" : "en-US", { hour: "numeric", minute: "2-digit" });
   const parts: string[] = [];
   parts.push(`Current system date & time: ${today}, ${nowTime} (${sysNow.toString()})`);
+
+  /* permanent identity is always in context — settings + saved nicknames */
+  const perm = loadPermanent();
+  const identityLines = perm.length
+    ? perm.map((p) => p.text)
+    : [
+        `The assistant's name is ${settings.assistantName}.`,
+        `The user's name is ${settings.masterName}.`,
+      ];
+  parts.push("Identity (permanent, always true — never override):\n" + identityLines.map((l) => `- ${l}`).join("\n"));
+  const identityFacts = loadMemories().filter(
+    (m) => m.kind === "fact" && m.meta?.category === "identity" && m.meta?.active !== "false"
+  );
+  if (identityFacts.length) {
+    parts.push("User identity notes:\n" + identityFacts.map((m) => `- ${trunc150(m.text)}`).join("\n"));
+  }
 
   /* upcoming scheduled tasks — lets "what do I have tomorrow?" answer from context */
   try {
@@ -1206,6 +1227,38 @@ const CATEGORY_KIND: Record<string, "name" | "pref" | "fact"> = {
   knowledge: "fact",
   relationship: "name",
 };
+
+/* deterministic identity + explicit save: works even when the LLM ignores
+   memory or is unreachable. Returns the saved text, or null. */
+function explicitRememberPayload(text: string): string | null {
+  const m = text.match(
+    /^(?:please\s+)?(?:remember(?:\s+that)?|note that|keep (?:this|it) in mind|save (?:it|this|that)?\s*(?:to|in|into)?\s*(?:your\s+|the\s+)?memory|store (?:it|this|that)\s+in\s+(?:your\s+)?memory|记住|记下|记得要|存到记忆|保存到记忆)[\s,:;\-—]*(.*)$/i
+  );
+  if (!m) return null;
+  const p = m[1].trim().replace(/^that\s+/i, "").trim();
+  return p || null;
+}
+
+function applyDeterministicMemory(text: string, deps: ToolDeps): string | null {
+  const raw = text.trim();
+  if (!raw) return null;
+  const payload = explicitRememberPayload(raw);
+  const upd = detectIdentityUpdate(raw) ?? (payload ? detectIdentityUpdate(payload) : null);
+  if (upd?.masterName) {
+    if (deps.onNameChange) deps.onNameChange(upd.masterName);
+    else saveSettings({ ...deps.settings, masterName: upd.masterName });
+    return upd.masterName;
+  }
+  if (upd?.nickname) {
+    saveNickname(upd.nickname);
+    return upd.nickname;
+  }
+  if (payload) {
+    const res = storeSmartMemory(payload, { explicit: true });
+    return res?.item?.text ?? null;
+  }
+  return null;
+}
 
 function applyMemory(d: TurnDecision, text: string): string | null {
   let ops = d.memory ??
@@ -1601,6 +1654,7 @@ export async function runTurn(
      drop the previous working context? */
   const cx = resolveContext(msg);
   if (cx.shouldReset) resetWorkingContext();
+  const deterministicMemory = applyDeterministicMemory(msg, deps);
 
   /* Understanding was a second full LLM call on every turn whose only use was
      the debug panel; skipping it keeps replies quick. */
@@ -1633,7 +1687,8 @@ export async function runTurn(
     }
   }
 
-  const user = `Message: "${trunc200(msg)}"\n` + await buildContext(msg, settings, lang, cx, understanding);
+  const user = `Message: "${trunc200(msg)}"\n` + await buildContext(msg, settings, lang, cx, understanding) +
+    (deterministicMemory ? `\nMemory already saved: ${trunc150(deterministicMemory)}. Acknowledge it naturally in one short sentence.` : "");
   const RETRY_HINT =
     "\n\nYour previous reply was malformed. Output one complete JSON object with the exact keys from the format above, no markdown. \"response\" must be the short spoken reply only — never analysis or thoughts.";
   const attempt = async (hint: string) =>
@@ -1699,7 +1754,7 @@ export async function runTurn(
     };
   }
 
-  const memorySaved = applyMemory(decision, text);
+  const memorySaved = deterministicMemory ?? applyMemory(decision, text);
   /* canonical user text: interpreted meaning when the model reconstructed one,
      raw transcript otherwise. Raw is never overwritten — only memory's copy
      of "what the user meant" upgrades. */
