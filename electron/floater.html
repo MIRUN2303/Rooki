@@ -344,10 +344,14 @@
     wctx.scale(dpr, dpr);
     let audioLevel = 0;
     let smoothLevel = 0;
+    let lastWaveAt = 0;
 
     function drawWave(now) {
       requestAnimationFrame(drawWave);
-      if (reduceMotion) return;
+      if (reduceMotion || document.hidden) return;
+      /* ~30fps is plenty for the rings and keeps GPU load low */
+      if (now - lastWaveAt < 32) return;
+      lastWaveAt = now;
       const t = now * 0.001;
       const active = phase === "listening" || phase === "thinking" || phase === "researching" || phase === "speaking";
       smoothLevel += (audioLevel - smoothLevel) * 0.2;
@@ -439,6 +443,10 @@
         if (!convo.user && !convo.reply) renderText();
       }
     }
+
+    window.addEventListener("beforeunload", () => {
+      if (typeTimer) clearInterval(typeTimer);
+    });
 
     function showConv(payload, maybeRooki, maybeOpts) {
       let user, rooki, opts;

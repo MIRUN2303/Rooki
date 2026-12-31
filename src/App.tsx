@@ -121,6 +121,7 @@ import {
   drawGoal,
   decideGoal,
   cancelGoal,
+  rememberGoalState,
   type GoalSession,
   type GoalKind,
   type GoalObservation,
@@ -243,10 +244,21 @@ export default function App() {
     window.rookiDesktop?.setFloatingState(s);
   };
 
-  /* stream mic/voice amplitude to the minimized card's audio wave rings */
+  /* stream mic/voice amplitude to the minimized card's audio wave rings —
+     only when it actually changes/active, so idle sends nothing */
   useEffect(() => {
-    if (!window.rookiDesktop?.floatingAudio) return;
-    const id = window.setInterval(() => window.rookiDesktop?.floatingAudio?.(audio.amplitude), 50);
+    const bridge = window.rookiDesktop;
+    if (!bridge?.floatingAudio) return;
+    let last = -1;
+    const id = window.setInterval(() => {
+      const lvl = audio.amplitude;
+      const active = lvl > 0.005 || phaseRef.current === "speaking";
+      const v = active ? Math.round(lvl * 100) / 100 : 0;
+      if (v !== last) {
+        last = v;
+        bridge.floatingAudio?.(v);
+      }
+    }, 60);
     return () => window.clearInterval(id);
   }, []);
 
@@ -1666,8 +1678,8 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
         const r = await executeTool(t, action.args, deps());
         return { ok: r.ok, summary: r.summary, error: r.error };
       },
-      decide: (ctx: { goal: string; kind: GoalKind; obs: GoalObservation; history: GoalStep[] }) =>
-        decideGoal(settings, ctx.goal, ctx.kind, ctx.obs, ctx.history),
+      decide: (ctx: { goal: string; kind: GoalKind; obs: GoalObservation; history: GoalStep[]; choice?: string }) =>
+        decideGoal(settings, ctx.goal, ctx.kind, ctx.obs, ctx.history, ctx.choice),
     };
   };
 
@@ -1678,6 +1690,13 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
           ? `\u9700\u8981\u4f60\u786e\u8ba4\uff1a${out.reason}\u3002\u8981\u7ee7\u7eed\u5417\uff1f`
           : `I need your confirmation before this step: ${out.reason}. Should I go ahead?`
       );
+      return;
+    }
+    if (out.status === "needs-input") {
+      const opts = out.options.length
+        ? " " + out.options.map((o, i) => `${String.fromCharCode(65 + i)}: ${o}`).join(", ") + "."
+        : "";
+      quickReply(`${out.question}${opts}`);
       return;
     }
     goalRef.current = null;
@@ -1722,6 +1741,7 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
         return {
           run: async () => {
             const out = await runGoal(session, makeGoalIO(raw, lang), { confirmPending: true });
+            rememberGoalState(session, out.status);
             handleGoalOutcome(out, lang);
           },
         };
@@ -1731,10 +1751,33 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
           run: async () => {
             cancelGoal(session);
             goalRef.current = null;
+            rememberGoalState(session, "cancelled");
             quickReply(zh ? "\u5df2\u53d6\u6d88\u3002" : "Cancelled.");
           },
         };
       }
+    }
+
+    /* the goal asked the user a question: their reply is the choice, continue task */
+    if (goalRef.current?.asked) {
+      const session = goalRef.current;
+      if (/^(?:cancel|stop|abort|never\s*mind|forget\s+it)\b/i.test(t)) {
+        return {
+          run: async () => {
+            cancelGoal(session);
+            goalRef.current = null;
+            rememberGoalState(session, "cancelled");
+            quickReply(zh ? "\u5df2\u53d6\u6d88\u3002" : "Cancelled.");
+          },
+        };
+      }
+      return {
+        run: async () => {
+          const out = await runGoal(session, makeGoalIO(raw, lang), { answer: raw });
+          rememberGoalState(session, out.status);
+          handleGoalOutcome(out, lang);
+        },
+      };
     }
 
     /* goal-driven computer use, drawing and ordering */
@@ -1812,6 +1855,7 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
               : `Working on it: ${goalCmd.goal}.`;
           pushMsg({ role: "ai", text: intro });
           const out = await runGoal(session, io);
+          rememberGoalState(session, out.status);
           handleGoalOutcome(out, lang);
         },
       };

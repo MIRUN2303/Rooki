@@ -41,6 +41,10 @@ import type { ResearchResult } from "./engine";
 import {
   decideGoal,
   runGoal,
+  isGoalConfirm,
+  isContinuationText,
+  recallGoalState,
+  rememberGoalState,
   type GoalObservation,
   type GoalStep,
   type GoalSession,
@@ -433,15 +437,34 @@ const TOOLS: ToolDef[] = [
     desc: "run a multi-step task on the real computer: reads the screen, the AI picks ONE action, runs it, reads the screen again, repeats until the goal is done. Use for anything needing several steps across apps/browser (open chrome and go to a site, search and play a video, fill a form)",
     permission: "auto",
     run: async (args, deps) => {
-      const goal = String(args.goal ?? "").trim() || deps.userText.trim();
-      if (!goal) return { ok: false, error: "no goal provided" };
+      const rawGoal = String(args.goal ?? "").trim() || deps.userText.trim();
+      if (!rawGoal) return { ok: false, error: "no goal provided" };
+      const prev = recallGoalState();
+      const wantContinue =
+        args.continue === true ||
+        args.continue === "true" ||
+        (!!prev && prev.kind !== "draw" && isContinuationText(deps.userText));
+      const resume = wantContinue && prev && prev.kind !== "draw" ? prev : null;
+      const goal = resume
+        ? resume.goal.toLowerCase() === rawGoal.toLowerCase() || rawGoal.toLowerCase().includes(resume.goal.toLowerCase())
+          ? rawGoal
+          : `${resume.goal} — next: ${rawGoal}`
+        : rawGoal;
       const session: GoalSession = {
         goal,
         kind: "computer",
-        history: [],
-        pending: null,
+        history: resume ? resume.history.slice(-10) : [],
+        pending: resume ? resume.pending : null,
+        asked: resume?.asked ?? null,
         cancelled: false,
       };
+      if (session.asked && /^(?:cancel|stop|abort|never\s*mind|forget\s+it)\b/i.test(deps.userText.trim())) {
+        session.asked = null;
+        rememberGoalState(session, "cancelled");
+        return { ok: false, error: "Cancelled." };
+      }
+      const confirmPending = !!session.pending && isGoalConfirm(deps.userText);
+      const answer = session.asked ? deps.userText : undefined;
       const outcome = await runGoal(session, {
         maxSteps: 12,
         observe: async (): Promise<GoalObservation> => {
@@ -468,28 +491,45 @@ const TOOLS: ToolDef[] = [
           await new Promise((res) => setTimeout(res, 700));
           return { ok: r.ok, summary: r.summary, error: r.error };
         },
-        decide: (ctx) => decideGoal(deps.settings, ctx.goal, ctx.kind, ctx.obs, ctx.history),
-      });
+        decide: (ctx) => decideGoal(deps.settings, ctx.goal, ctx.kind, ctx.obs, ctx.history, ctx.choice),
+      }, { confirmPending, answer });
+      rememberGoalState(session, outcome.status);
       const steps = session.history.filter((s: GoalStep) => s.tool !== "__done_claim__").length;
       if (outcome.status === "done") {
         return {
           ok: true,
           verified: true,
           summary: outcome.summary,
-          data: { goal, status: outcome.status, steps, history: session.history },
+          data: { goal, status: outcome.status, steps, history: session.history, continued: !!resume },
         };
       }
       if (outcome.status === "needs-confirm") {
         return {
           ok: false,
           error: `needs your confirmation before ${outcome.reason}`,
-          data: { goal, status: outcome.status, steps, history: session.history },
+          data: { goal, status: outcome.status, steps, history: session.history, continued: !!resume },
+        };
+      }
+      if (outcome.status === "needs-input") {
+        const opts = outcome.options.length ? ` Options: ${outcome.options.join(", ")}.` : "";
+        return {
+          ok: false,
+          error: `STOPPED to ask the user: ${outcome.question}.${opts} Ask the user this exact question and wait for their answer.`,
+          data: {
+            goal,
+            status: outcome.status,
+            steps,
+            history: session.history,
+            question: outcome.question,
+            options: outcome.options,
+            continued: !!resume,
+          },
         };
       }
       return {
         ok: false,
         error: outcome.summary,
-        data: { goal, status: outcome.status, steps, history: session.history },
+        data: { goal, status: outcome.status, steps, history: session.history, continued: !!resume },
       };
     },
     render: (d) => {

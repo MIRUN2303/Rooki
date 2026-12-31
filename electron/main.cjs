@@ -136,6 +136,25 @@ function createMainWindow() {
     if (currentMode !== "minimized") currentMode = "full";
   });
 
+  /* self-heal when the renderer dies or the window stops pumping (GPU reset) */
+  mainWindow.webContents.on("render-process-gone", (_e, details) => {
+    console.error(`[DESKTOP] main renderer gone: ${details?.reason || "unknown"}`);
+    recoverMainWindow("renderer gone");
+  });
+  let unresponsive = false;
+  mainWindow.on("unresponsive", () => {
+    unresponsive = true;
+    console.error("[DESKTOP] main window unresponsive");
+    setTimeout(() => {
+      if (!unresponsive) return;
+      if (currentMode === "minimized") return;
+      recoverMainWindow("unresponsive");
+    }, 2500);
+  });
+  mainWindow.on("responsive", () => {
+    unresponsive = false;
+  });
+
   // The React BootScreen (countdown + loading bar) IS the loading screen.
   // In dev we may hit vite before it finishes booting — retry until it serves.
   if (IS_DEV) {
@@ -158,6 +177,23 @@ function createMainWindow() {
 // ---------------------------------------------------------------------------
 // Service management
 // ---------------------------------------------------------------------------
+let lastMainRecover = 0;
+function recoverMainWindow(reason) {
+  if (app.isQuitting || !mainWindow || mainWindow.isDestroyed()) return;
+  const now = Date.now();
+  if (now - lastMainRecover < 30000) return;
+  lastMainRecover = now;
+  console.error(`[DESKTOP] recovering main window (${reason})`);
+  try {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    if (!mainWindow.isVisible()) mainWindow.show();
+    if (IS_DEV) mainWindow.loadURL("http://localhost:5173").catch(() => {});
+    else mainWindow.loadFile(path.join(getRoot(), "dist", "index.html")).catch(() => {});
+  } catch (err) {
+    console.error("[DESKTOP] main window recovery failed:", err);
+  }
+}
+
 function findPython() {
   if (fs.existsSync(VENV_PY)) return VENV_PY;
   return "py";
@@ -286,16 +322,23 @@ let currentMode = "full";
 let cardTopWatch = null;
 
 /* the minimized card must sit above every other window/tab/app layer while a
-   task runs outside ROOKI — re-assert topmost without stealing focus */
+   task runs outside ROOKI — only touch the window when something actually
+   needs fixing (unconditional setAlwaysOnTop/moveTop every tick churned the
+   compositor and hung the app) */
 function ensureCardOnTop() {
   if (currentMode !== "minimized" || !floaterWin || floaterWin.isDestroyed()) return;
-  if (!floaterWin.isVisible()) floaterWin.showInactive();
-  floaterWin.setAlwaysOnTop(true, "screen-saver", 1);
-  floaterWin.moveTop();
+  const wc = floaterWin.webContents;
+  if (!wc || wc.isDestroyed()) return;
+  try {
+    if (!floaterWin.isVisible()) floaterWin.showInactive();
+    if (!floaterWin.isAlwaysOnTop()) floaterWin.setAlwaysOnTop(true, "screen-saver", 1);
+  } catch (err) {
+    console.error("[DESKTOP] card topmost check failed:", err);
+  }
 }
 function startCardWatch() {
   stopCardWatch();
-  cardTopWatch = setInterval(ensureCardOnTop, 1200);
+  cardTopWatch = setInterval(ensureCardOnTop, 2500);
 }
 function stopCardWatch() {
   if (cardTopWatch) clearInterval(cardTopWatch);
@@ -374,10 +417,16 @@ function createFloater() {
   floaterWin.setAlwaysOnTop(true, "screen-saver", 1);
   floaterWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   floaterWin.on("always-on-top-changed", (_e, isTop) => {
-    if (!isTop) ensureCardOnTop();
+    /* deferred + state-checked so a stubborn platform can never recurse */
+    if (isTop || currentMode !== "minimized") return;
+    setTimeout(() => {
+      if (!floaterWin || floaterWin.isDestroyed() || !floaterWin.isAlwaysOnTop()) {
+        ensureCardOnTop();
+      }
+    }, 80);
   });
   floaterWin.on("blur", () => {
-    if (currentMode === "minimized") setTimeout(ensureCardOnTop, 60);
+    if (currentMode === "minimized") setTimeout(ensureCardOnTop, 120);
   });
   floaterWin.loadFile(path.join(__dirname, "floater.html"));
   floaterWin.webContents.on("did-finish-load", () => {
@@ -487,7 +536,10 @@ function setMode(mode) {
 }
 
 function floaterSend(channel, payload) {
-  if (floaterWin && !floaterWin.isDestroyed()) floaterWin.webContents.send(channel, payload);
+  if (!floaterWin || floaterWin.isDestroyed()) return;
+  const wc = floaterWin.webContents;
+  if (!wc || wc.isDestroyed()) return;
+  wc.send(channel, payload);
 }
 
 function openFloaterMenu() {
@@ -528,6 +580,8 @@ ipcMain.on("rooki:notification", (event, data) => {
 });
 ipcMain.on("rooki:state", (event, state) => floaterSend("rooki:state", state));
 ipcMain.on("rooki:audio", (event, level) => {
+  /* only forward while the card is actually on screen */
+  if (!floaterWin || floaterWin.isDestroyed() || !floaterWin.isVisible()) return;
   const n = Number(level);
   if (Number.isFinite(n)) floaterSend("rooki:audio", Math.max(0, Math.min(1, n)));
 });
@@ -548,8 +602,16 @@ app.on("window-all-closed", () => {
   // Don't quit on Windows — keep in tray
 });
 
+process.on("uncaughtException", (err) => {
+  console.error("[DESKTOP] uncaughtException:", err);
+});
+process.on("unhandledRejection", (err) => {
+  console.error("[DESKTOP] unhandledRejection:", err);
+});
+
 app.on("before-quit", async () => {
   app.isQuitting = true;
+  stopCardWatch();
   // Stop services
   for (const [name, proc] of Object.entries(services)) {
     console.log(`[DESKTOP] Stopping ${name}...`);

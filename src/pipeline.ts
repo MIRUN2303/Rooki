@@ -40,7 +40,7 @@ import {
 } from "./tools";
 import { listTasks, describeTrigger } from "./scheduler";
 import { getActiveInteraction, formatInteraction } from "./interaction";
-import { formatObservation, type GoalObservation } from "./goal";
+import { formatObservation, goalStateContext, type GoalObservation } from "./goal";
 
 /* ---------------- working memory (session-only, AI-visible) ---------------- */
 
@@ -795,6 +795,8 @@ stop game -> "parameters":{"action":"end"}; switch game -> {"action":"switch","t
 "what's on my screen?" -> "tool":"screen.look","parameters":{}
 "open notepad" -> "tool":"app.open","parameters":{"name":"notepad"}
 "open chrome and go to example.com" -> "tool":"computer.use","parameters":{"goal":"Open Chrome and go to example.com"}
+"continue" / "now click the first result" (after a computer task) -> "tool":"computer.use","parameters":{"goal":"Continue the previous task: click the first result","continue":true}
+"the second one" (answering the task's choice question) -> "tool":"computer.use","parameters":{"goal":"Use the second option","continue":true}
 "research the latest AI voice models" -> "tool":"web.search","parameters":{"query":"latest AI voice models 2026"}
 "close chrome" -> "tool":"app.close","parameters":{"name":"chrome"}
 "what apps are open" -> "tool":"app.list","parameters":{}
@@ -813,6 +815,8 @@ RULES:
 - Active interaction in context: you ARE that game. Game answers and guesses -> interaction.manage action:step with reply = their words until objective_met. Exceptions: they say stop -> action:end; they name a different game -> action:switch to that type; they ask an unrelated question or give a normal command -> handle it normally instead of treating it as a game answer.
 - Reminders: ANY reminder/scheduling request -> scheduler.create NOW. Never ask for a name or confirmation when a time or duration is given; use title "Reminder" if none is stated. Travel/visit reminders ("travel to X", "leave for X", "go to X") -> title "Travel to X" AND place:"X" (gives the reminder a map preview, route and leave-by time). New requests ("and ...", "also ...", "another ...") always call scheduler.create — never scheduler.update. Only an explicit move/cancel/snooze of an existing reminder uses scheduler.update/cancel/snooze. Use 24-hour hours: 5pm -> 17, 6pm -> 18, 12am -> 0. Triggers: {kind:"once",inMinutes:N} | {kind:"once",dayOffset:0|1,hour,minute} | {kind:"once",weekday:0-6,hour,minute} | {kind:"weekly",hour,minute,weekdays:[..]} | {kind:"daily",hour,minute}. Never compute epoch ms yourself. Questions about an existing reminder ("when...", "what time...") -> tool scheduler.list; never invent a time. If context says Scheduled: none, no reminder is set.
 - Computer use: ANY task needing more than one step on the computer or in a browser ("open chrome and go to X", "open youtube and play X", "search and fill this form") -> tool:"computer.use" with parameters:{goal:"<refined, self-contained goal restating exactly what the user wants>"}. It runs an observe -> AI decides one action -> act -> observe loop on the real screen until the goal is done. First understand and refine the user's text into that goal; never pre-write those steps as a plan.
+- Task continuation: when a previous computer task is in context and the user's message continues or advances it ("continue", "next", "now click the first video", "go back", "also ...", or an answer to the question the task asked), call computer.use with parameters:{goal:"<the next step/updated goal in the context of the previous task>", continue:true}. continue:true resumes the same task with its step history, question and confirmation state on the live screen; never restart it from scratch. If the previous task is waiting for a choice and the user replies with a choice, pass that choice as goal with continue:true. Only for a clearly unrelated brand-new task omit continue.
+- Asking the user: inside computer.use the AI itself returns {"ask":...} whenever it is unsure or a choice belongs to the user (which result, product, option, account) — it stops, asks, and the user's reply resumes the same task. Never guess on the user's behalf.
 - Research: "research X" / "look up X" / "find out about X" -> tool:"web.search" with parameters:{query:"<refined search query>"} (and research:true). The research tab opens automatically with the live process, AI summary and source links.
 - Screen & cursor: you CAN see the screen and control the mouse cursor. "what's on screen"/"look at the screen"/"what options are shown" -> screen.look {} (a screenshot is attached for you to read, plus visible controls). Move/click/scroll/drag the cursor with cursor.move/cursor.click/cursor.scroll/cursor.drag; cursor.get reads its position. Click or select a visible control/option/answer by its label with cursor.click {name:"..."} (e.g. "click Send" -> name:"Send"; "select option B" -> name:"B"). Never say you cannot see the screen or control the mouse or select an option.
 - Apps: you CAN control desktop apps: open/launch -> app.open {name}; close -> app.close {name}; switch/focus -> app.focus {name}; list open apps -> app.list {}. Use app tools for app names (notepad, chrome, spotify), not ui.control (which controls ROOKI's own panels).
@@ -903,6 +907,8 @@ async function buildContext(text: string, settings: Settings, lang: "en" | "zh",
 
   if (cx.isFollowUp) parts.push("Follow-up: " + (cx.references.length ? cx.references.join(", ") : "previous context"));
   parts.push("Working state: " + JSON.stringify(working));
+  const prevTask = goalStateContext();
+  if (prevTask) parts.push(prevTask);
 
   /* situational memory: scored by relevance to THIS request, not a dump */
   if (settings.memoryOn) {
@@ -1416,7 +1422,7 @@ export function resolveEntity(ref: string): string | null {
 
 function synthSystem(assistant: string, master: string, lang: "en" | "zh") {
   return `You are ${assistant}, a calm, playful voice-first assistant for ${master}. Reply in ${lang === "zh" ? "Chinese" : "English"}, spoken style, 1-2 short sentences. Vary your openings. Never mention tool names, JSON, or "executed".
-Use ONLY the facts written in Tool results. Repeat exact times, dates, titles, numbers and answers from Tool results — never add or invent other dates, times, numbers or names. If a tool failed or isn't supported, say so plainly and offer a real alternative. If a result is marked [unverified], say you tried but could not confirm it worked — never say it is done. For research, summarize 2-3 key points briefly — sources live in the research panel. For simple commands, one short line is enough. Do not ask follow-up questions unless something failed.`;
+Use ONLY the facts written in Tool results. Repeat exact times, dates, titles, numbers and answers from Tool results — never add or invent other dates, times, numbers or names. If a tool failed or isn't supported, say so plainly and offer a real alternative. If a result is marked [unverified], say you tried but could not confirm it worked — never say it is done. For research, summarize 2-3 key points briefly — sources live in the research panel. For simple commands, one short line is enough. If a tool result says STOPPED to ask the user, ask that exact question and list its options briefly, then wait for the answer. Do not ask follow-up questions unless something failed or the task stopped to ask.`;
 }
 
 async function synthesize(
@@ -1537,7 +1543,22 @@ async function executePlan(
         .join(". ")
         .replace(/^./, (c) => c.toUpperCase()) + "."
     : "";
+  /* the task stopped to ask the user — speak its exact question and options */
+  const askRun = runs.find((r) => {
+    const d = r.data as { status?: string; question?: string } | undefined;
+    return d?.status === "needs-input" && typeof d.question === "string";
+  });
+  let askText = "";
+  if (askRun) {
+    const d = askRun.data as { question: string; options?: string[] };
+    const opts =
+      Array.isArray(d.options) && d.options.length
+        ? " " + d.options.map((o, i) => `${String.fromCharCode(65 + i)}: ${o}`).join(", ") + "."
+        : "";
+    askText = `${d.question}${opts}`;
+  }
   let spoken: string | null =
+    askText ||
     ixReply ||
     schedText ||
     sysText ||
@@ -1746,9 +1767,10 @@ export async function runTurn(
         elements: els,
       };
       if (obs.activeWindow || obs.elements.length) {
+        const prevTask = goalStateContext();
         const screenHint =
-          "\n\nThe user's command was not fully understood. A live screen read is attached. Decide now: if the goal is a multi-step computer/browser task, call computer.use with a clear goal; if a visible control matches, call cursor.click; otherwise give your best short reply.";
-        const screenUser = `Message: "${trunc200(msg)}"\n\nCurrent screen:\n${formatObservation(obs)}\n\nReply with one JSON decision object.`;
+          "\n\nThe user's command was not fully understood. A live screen read is attached. Decide now: if the user is continuing/advancing the previous task, call computer.use with a clear goal and continue:true; if it is a new multi-step computer/browser task, call computer.use with a clear goal; if a visible control matches, call cursor.click; otherwise give your best short reply.";
+        const screenUser = `Message: "${trunc200(msg)}"\n\nCurrent screen:\n${formatObservation(obs)}${prevTask ? `\n\n${prevTask}` : ""}\n\nReply with one JSON decision object.`;
         const r3 = await llmJsonResult<TurnDecision>(
           settings,
           SYSTEM(names.assistant, names.master, lang) + screenHint,

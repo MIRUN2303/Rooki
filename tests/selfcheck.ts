@@ -506,6 +506,66 @@ const retryOut = await gl.runGoal(retrySession, {
 });
 assert(retryOut.status === "done" && retryDecides === 2 && retryObserves >= 2, "unusable decision re-reads the screen and lets the AI decide again");
 
+/* task continuation + asking the user before deciding */
+let answerChoice: string | undefined;
+const askSession = { goal: "buy headphones", kind: "computer" as const, history: [], pending: null, cancelled: false };
+const askOut = await gl.runGoal(askSession, {
+  observe: async () => ({ activeWindow: "Store", text: "Store", elements: [] }),
+  act: async () => ({ ok: true }),
+  decide: async () => ({ type: "ask" as const, question: "Which one should I pick?", options: ["Black", "White"] }),
+});
+const askInfo = askOut.status === "needs-input" ? askOut : null;
+assert(!!askInfo && askInfo.question === "Which one should I pick?" && askInfo.options.length === 2, "goal stops and asks the user when it needs a choice");
+assert(askSession.asked?.question === "Which one should I pick?", "question stored on the session");
+gl.rememberGoalState(askSession, askOut.status);
+const recalled = gl.recallGoalState();
+assert(recalled?.asked?.question === "Which one should I pick?", "remembered task carries the pending question");
+assert(gl.goalStateContext().includes("Which one should I pick?"), "task context exposes the pending question");
+const resumed = {
+  goal: "buy headphones",
+  kind: "computer" as const,
+  history: recalled!.history,
+  pending: null,
+  asked: recalled!.asked ?? null,
+  cancelled: false,
+};
+const ansOut = await gl.runGoal(
+  resumed,
+  {
+    observe: async () => ({ activeWindow: "Store", text: "Store", elements: [] }),
+    act: async () => ({ ok: true }),
+    decide: async (ctx) => {
+      if (ctx.choice) {
+        answerChoice = ctx.choice;
+        return { type: "done" as const, summary: "Picked White", evidence: "Store" };
+      }
+      return { type: "fail" as const, reason: "choice missing" };
+    },
+  },
+  { answer: "the white one" }
+);
+assert(
+  ansOut.status === "done" && !!answerChoice && answerChoice.includes("the white one") && answerChoice.includes("Black | White"),
+  "user's reply resumes the task as the chosen option"
+);
+assert(resumed.asked === null, "question cleared after the user answered");
+
+assert(gl.isContinuationText("continue"), "continue is a continuation");
+assert(gl.isContinuationText("now click the first result"), "next-step phrasing is a continuation");
+assert(!gl.isContinuationText("open chrome and go to example.com"), "fresh compound command is not a continuation");
+gl.rememberGoalState(
+  {
+    goal: "open chrome and go to youtube",
+    kind: "computer",
+    history: [{ tool: "app.open", args: { name: "chrome" }, ok: true, note: "opened", seen: true }],
+    pending: null,
+    cancelled: false,
+  },
+  "done"
+);
+const taskCtx = gl.goalStateContext();
+assert(taskCtx.includes("open chrome and go to youtube") && taskCtx.includes("app.open"), "previous task context exposes goal and steps");
+
 let painted: { title: string; ref?: string; strokes: unknown[] } | null = null;
 const drawOut = await gl.drawGoal("a house", {} as never, {
   findReference: async () => ({ url: "https://example.test/house.jpg", thumb: "", title: "House drawing" }),

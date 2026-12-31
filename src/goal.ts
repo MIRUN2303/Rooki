@@ -32,17 +32,24 @@ export interface GoalPending {
   reason: string;
 }
 
+export interface GoalQuestion {
+  question: string;
+  options: string[];
+}
+
 export interface GoalSession {
   goal: string;
   kind: GoalKind;
   history: GoalStep[];
   pending: GoalPending | null;
+  asked?: GoalQuestion | null;
   cancelled: boolean;
 }
 
 export type GoalDecision =
   | { type: "act"; action: GoalAction }
   | { type: "done"; summary: string; evidence: string }
+  | { type: "ask"; question: string; options: string[] }
   | { type: "fail"; reason: string };
 
 export interface GoalIO {
@@ -53,6 +60,7 @@ export interface GoalIO {
     kind: GoalKind;
     obs: GoalObservation;
     history: GoalStep[];
+    choice?: string;
   }) => Promise<GoalDecision>;
   onEvent?: (text: string) => void;
   maxSteps?: number;
@@ -61,6 +69,7 @@ export interface GoalIO {
 export type GoalOutcome =
   | { status: "done"; summary: string; steps: number }
   | { status: "needs-confirm"; action: GoalAction; reason: string }
+  | { status: "needs-input"; question: string; options: string[]; steps: number }
   | { status: "cancelled"; summary: string; steps: number }
   | { status: "failed"; summary: string; steps: number }
   | { status: "stopped"; summary: string; steps: number };
@@ -68,6 +77,78 @@ export type GoalOutcome =
 export function cancelGoal(session: GoalSession): void {
   session.cancelled = true;
   session.pending = null;
+}
+
+/* ---- remembered task state: lets a follow-up turn continue the same task ---- */
+export interface RememberedGoal {
+  goal: string;
+  kind: GoalKind;
+  history: GoalStep[];
+  pending: GoalPending | null;
+  asked?: GoalQuestion | null;
+  status: string;
+  ts: number;
+}
+
+const GOAL_STATE_KEY = "rooki.goalstate.v1";
+export const GOAL_STATE_TTL = 30 * 60 * 1000;
+
+export function rememberGoalState(session: GoalSession, status: string): void {
+  try {
+    const snap: RememberedGoal = {
+      goal: session.goal,
+      kind: session.kind,
+      history: session.history.slice(-16),
+      pending: session.pending,
+      asked: session.asked ?? null,
+      status,
+      ts: Date.now(),
+    };
+    localStorage.setItem(GOAL_STATE_KEY, JSON.stringify(snap));
+  } catch {
+    /* no storage available */
+  }
+}
+
+export function recallGoalState(): RememberedGoal | null {
+  try {
+    const raw = localStorage.getItem(GOAL_STATE_KEY);
+    if (!raw) return null;
+    const snap = JSON.parse(raw) as RememberedGoal;
+    if (!snap || !snap.goal || !Array.isArray(snap.history)) return null;
+    if (Date.now() - snap.ts > GOAL_STATE_TTL) return null;
+    return snap;
+  } catch {
+    return null;
+  }
+}
+
+/* wording that continues or advances an already-running task */
+const CONTINUE_RE =
+  /\b(?:continue|continuing|resume|keep\s+going|next(?:\s+step)?|then|after\s+that|also|and\s+(?:now|then|also)|go\s+back|back\s+to|again|one\s+more|first\s+one|second\s+one|third\s+one|that\s+one|do\s+it|finish\s+(?:it|the\s+task)|now\s+(?:click|open|type|select|press|scroll|choose|pick|add|fill|go|check|play|search|remove|close))\b/i;
+
+export function isContinuationText(raw: string): boolean {
+  return CONTINUE_RE.test(String(raw ?? ""));
+}
+
+/* compact task record for the brain prompt */
+export function goalStateContext(): string {
+  const snap = recallGoalState();
+  if (!snap) return "";
+  const steps = snap.history
+    .filter((s) => s.tool !== "__done_claim__")
+    .slice(-8)
+    .map((s) => {
+      const args = s.args && Object.keys(s.args).length ? " " + JSON.stringify(s.args).slice(0, 90) : "";
+      return `${s.tool}${args}${s.ok ? "" : " (failed)"}`;
+    });
+  const pending = snap.pending
+    ? `; awaiting your confirmation: ${snap.pending.action.tool} ${JSON.stringify(snap.pending.action.args).slice(0, 80)} (${snap.pending.reason})`
+    : "";
+  const asked = snap.asked
+    ? `; waiting for the user's choice: "${snap.asked.question}"${snap.asked.options.length ? ` [${snap.asked.options.join(" | ")}]` : ""}`
+    : "";
+  return `Previous computer task: "${snap.goal}" — status: ${snap.status}${snap.history.length ? `; steps done: ${steps.join("; ")}` : ""}${pending}${asked}`;
 }
 
 export function parseGoalCommand(raw: string): { kind: GoalKind; goal: string } | null {
@@ -112,7 +193,7 @@ export function parseGoalCommand(raw: string): { kind: GoalKind; goal: string } 
 }
 
 export function isGoalConfirm(raw: string): boolean {
-  return /^(?:yes|yeah|yep|confirm|confirmed|go ahead|go|do it|proceed|ok(?:ay)?|sure)\b|^(?:\u786e\u8ba4|\u7ee7\u7eed|\u597d\u7684?|\u6267\u884c)/i.test(
+  return /^(?:yes|yeah|yep|confirm|confirmed|go ahead|go|do it|proceed|continue|ok(?:ay)?|sure)\b|^(?:\u786e\u8ba4|\u7ee7\u7eed|\u597d\u7684?|\u6267\u884c)/i.test(
     String(raw ?? "").trim()
   );
 }
@@ -212,10 +293,20 @@ function historyText(history: GoalStep[]): string {
 export async function runGoal(
   session: GoalSession,
   io: GoalIO,
-  opts: { confirmPending?: boolean } = {}
+  opts: { confirmPending?: boolean; answer?: string } = {}
 ): Promise<GoalOutcome> {
   const maxSteps = Math.max(1, io.maxSteps ?? 12);
   const emit = (t: string) => io.onEvent?.(t);
+
+  /* the user's reply to the task's own question becomes the decision context */
+  let choice: string | undefined;
+  if (opts.answer !== undefined && opts.answer.trim()) {
+    const answered = opts.answer.trim().slice(0, 240);
+    choice = session.asked
+      ? `${session.asked.question}${session.asked.options.length ? ` [${session.asked.options.join(" | ")}]` : ""} -> user answered: ${answered}`
+      : `user added: ${answered}`;
+    session.asked = null;
+  }
 
   if (session.pending && !opts.confirmPending) {
     return { status: "needs-confirm", action: session.pending.action, reason: session.pending.reason };
@@ -256,8 +347,20 @@ export async function runGoal(
       kind: session.kind,
       obs,
       history: session.history,
+      choice,
     });
+    choice = undefined; /* only the first decision after the answer sees it */
     if (session.cancelled) return { status: "cancelled", summary: "Stopped.", steps: session.history.length };
+
+    if (decision.type === "ask") {
+      session.asked = { question: decision.question, options: decision.options };
+      return {
+        status: "needs-input",
+        question: decision.question,
+        options: decision.options,
+        steps: session.history.length,
+      };
+    }
 
     if (decision.type === "fail") {
       const retryable = /did not return a usable action|unsupported tool/i.test(decision.reason);
@@ -338,6 +441,9 @@ interface RawDecision {
   done?: boolean;
   summary?: string;
   evidence?: string;
+  ask?: string | { question?: string; options?: unknown };
+  question?: string;
+  options?: unknown;
   fail?: string;
 }
 
@@ -346,7 +452,8 @@ export async function decideGoal(
   goal: string,
   kind: GoalKind,
   obs: GoalObservation,
-  history: GoalStep[]
+  history: GoalStep[],
+  choice?: string
 ): Promise<GoalDecision> {
   const sys = `You control a Windows computer to finish one goal, one action per step.
 Tools:
@@ -359,12 +466,13 @@ Tools:
 - cursor.scroll {direction:"up"|"down", amount:1-10}
 - keyboard.type {text}
 - keyboard.press {key} (enter, tab, esc, ctrl+l, ctrl+a, ...)
-Rules: use exact visible control names; never repeat a step that failed or showed no visible change; to open a website use browser.navigate with a full https:// url (or ctrl+l, keyboard.type url, enter); for shopping search the item, pick a product, add to cart, go to checkout, and leave payment/order buttons to the user confirmation gate.
+Rules: use exact visible control names; never repeat a step that failed or showed no visible change; to open a website use browser.navigate with a full https:// url (or ctrl+l, keyboard.type url, enter); for shopping search the item, pick a product, add to cart, go to checkout, and leave payment/order buttons to the user confirmation gate. If you are unsure, or the task needs a choice only the user can make (which result/product/account/option to pick, missing detail), do NOT guess and do NOT act: return {"ask":"short question for the user","options":["choice 1","choice 2"]} and wait. Only ask when the decision genuinely belongs to the user; never ask about something visible on screen.
 Reply with ONE JSON object only:
 {"action":{"tool":"cursor.click","args":{"name":"..."}}}
+or {"ask":"which one should I pick?","options":["option A","option B"]}
 or {"done":true,"summary":"short result","evidence":"exact text currently visible on screen"}
 or {"fail":"short reason"}`;
-  const user = `Goal: ${goal}\nGoal kind: ${kind}\n\nCurrent screen:\n${formatObservation(obs)}\n\nPrevious steps:\n${historyText(history)}\n\nNext JSON:`;
+  const user = `Goal: ${goal}\nGoal kind: ${kind}${choice ? `\nThe user answered: ${choice}` : ""}\n\nCurrent screen:\n${formatObservation(obs)}\n\nPrevious steps:\n${historyText(history)}\n\nNext JSON:`;
   const raw = await llmJson<RawDecision>(settings, sys, user, {
     purpose: "goal",
     maxTokens: 260,
@@ -375,6 +483,22 @@ or {"fail":"short reason"}`;
     return { type: "fail", reason: "the model did not return a usable action" };
   }
   if (raw.fail) return { type: "fail", reason: String(raw.fail).slice(0, 200) };
+  const askObj = raw.ask && typeof raw.ask === "object" ? raw.ask : null;
+  const askText = askObj
+    ? String(askObj.question ?? "")
+    : raw.ask !== undefined
+      ? String(raw.ask)
+      : raw.question !== undefined
+        ? String(raw.question)
+        : "";
+  if (askText.trim()) {
+    const optSrc: unknown = askObj ? askObj.options : raw.options;
+    const options = (Array.isArray(optSrc) ? optSrc : [])
+      .map((o: unknown) => String(o).trim())
+      .filter(Boolean)
+      .slice(0, 6);
+    return { type: "ask", question: askText.trim().slice(0, 200), options };
+  }
   if (raw.done) {
     return {
       type: "done",
