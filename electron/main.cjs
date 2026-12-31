@@ -16,6 +16,9 @@ const path = require("path");
 const fs = require("fs");
 const net = require("net");
 
+// Brand name for window, tray and taskbar.
+app.setName("ROOKI");
+
 // ---------------------------------------------------------------------------
 // Paths
 // ---------------------------------------------------------------------------

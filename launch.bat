@@ -25,8 +25,8 @@ echo [LAUNCHER] ROOKI launched. Close the window to stop all services.
 exit /b 0
 
 :shortcut
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut([IO.Path]::Combine($env:USERPROFILE,'Desktop','Rooki.lnk')); $s.TargetPath = 'cmd.exe'; $s.Arguments = '/c ""%~f0""'; $s.WorkingDirectory = '%ROOT%'; $s.IconLocation = '%ROOT%\public\rooki.ico,0'; $s.Save()"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut([IO.Path]::Combine($env:USERPROFILE,'Desktop','ROOKI.lnk')); $s.TargetPath = 'cmd.exe'; $s.Arguments = '/c ""%~f0""'; $s.WorkingDirectory = '%ROOT%'; $s.IconLocation = '%ROOT%\public\rooki.ico,0'; $s.Save()"
 echo [LAUNCHER] Desktop shortcut created.
-echo [LAUNCHER] Shortcut location: %USERPROFILE%\Desktop\Rooki.lnk
+echo [LAUNCHER] Shortcut location: %USERPROFILE%\Desktop\ROOKI.lnk
 pause
 exit /b 0

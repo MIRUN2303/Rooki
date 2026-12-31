@@ -5,7 +5,7 @@ param(
 $ErrorActionPreference = "Stop"
 $args_ = $argsJson | ConvertFrom-Json
 
-$Workspace = if ($env:ROOKI_WORKSPACE) { $env:ROOKI_WORKSPACE } else { "D:\web practice\rooki2" }
+$Workspace = if ($env:ROOKI_WORKSPACE) { $env:ROOKI_WORKSPACE } else { "D:\web practice\ROOKI" }
 
 function Out-J($obj) {
   Write-Output ($obj | ConvertTo-Json -Compress -Depth 6)
