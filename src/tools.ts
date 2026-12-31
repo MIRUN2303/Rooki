@@ -1250,6 +1250,56 @@ const TOOLS: ToolDef[] = [
     },
   },
   {
+    name: "music.queue",
+    desc: "add a named song/track to the UP NEXT queue AFTER the currently playing song without interrupting, reloading or replacing the current playback: args {query: 'song or artist'}. Use when the user says add X to queue / play X next / queue X while music is already playing. Never use music.play for queueing.",
+    permission: "auto",
+    run: async (args) => {
+      const q = String(args.query ?? args.q ?? args.song ?? "").trim();
+      if (!q) return { ok: false, error: "tell me which song to queue", unsupported: true };
+      const found = await ytSearchQueue(q, "yt", true);
+      if (!found.length) return { ok: false, error: `no results for "${q}"`, unsupported: true };
+      const first = found[0];
+      if (typeof window === "undefined" || typeof CustomEvent === "undefined") {
+        return { ok: false, error: "Queueing is only available in the app.", unsupported: true };
+      }
+      const flag = window as unknown as {
+        __rookiMediaHandled?: boolean;
+        __rookiMediaQueued?: { videoId: string; title: string } | null;
+      };
+      flag.__rookiMediaHandled = false;
+      flag.__rookiMediaQueued = null;
+      window.dispatchEvent(
+        new CustomEvent("rooki-media", {
+          detail: {
+            action: "enqueue",
+            query: q,
+            track: { videoId: first.videoId, title: first.title },
+          },
+        })
+      );
+      const queued = flag.__rookiMediaQueued as { videoId: string; title: string } | null;
+      flag.__rookiMediaHandled = false;
+      flag.__rookiMediaQueued = null;
+      if (!queued) {
+        return {
+          ok: false,
+          error: "Nothing is playing right now - play a song first, then I can queue the next one.",
+          unsupported: true,
+        };
+      }
+      return {
+        ok: true,
+        verified: true,
+        data: { action: "queued", query: q, track: queued },
+        summary: `Queued "${queued.title}" next - the current song keeps playing.`,
+      };
+    },
+    render: (d) => {
+      const r = d as { track?: { title?: string }; query?: string };
+      return `queued next: "${r.track?.title ?? r.query ?? ""}"`;
+    },
+  },
+  {
     name: "video.play",
     desc: "search and play a video through the Rooki YouTube player. Use when the user wants to watch a video, music video, tutorial, playlist of videos, or any YouTube content — loads the result into the video widget and autoplays",
     permission: "auto",
@@ -1558,7 +1608,7 @@ Return JSON: {"title":"short chart title","kind":"donut|bars|line","labels":["A"
         ok: true,
         verified: true,
         data,
-        summary: `Drew ${subject} with ${strokes.length} strokes${reference ? " from a reference image" : ""}.`,
+        summary: `Drew ${subject} with ${painted.drawn ?? strokes.length} brush strokes${painted.traced ? " traced from the reference image" : reference ? " from a reference image" : ""}.`,
       };
     },
     render: (d) => {

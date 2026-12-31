@@ -784,6 +784,8 @@ JSON keys (exact):
 
 EXAMPLES:
 "play a quiz game" -> "tool":"interaction.manage","parameters":{"action":"start","type":"trivia"}
+"add X to the queue" / "play X next" / "queue X up" (while a song is playing) -> "tool":"music.queue","parameters":{"query":"X"}
+"play X" / "put on some music" (fresh play request) -> "tool":"music.play","parameters":{"query":"X"}
 user answers during an active game -> "tool":"interaction.manage","parameters":{"action":"step","reply":"<user words>"}
 stop game -> "parameters":{"action":"end"}; switch game -> {"action":"switch","type":"<type>"}
 "remind me in 10 minutes" -> "tool":"scheduler.create","parameters":{"title":"Reminder","trigger":{"kind":"once","inMinutes":10}}
@@ -829,6 +831,7 @@ RULES:
 - Apps: you CAN control desktop apps: open/launch -> app.open {name}; close -> app.close {name}; switch/focus -> app.focus {name}; list open apps -> app.list {}. Use app tools for app names (notepad, chrome, spotify), not ui.control (which controls ROOKI's own panels).
 - Files: you CAN fully control files and folders on this computer: list -> files.list {path}; read -> files.read {path}; find -> files.search {query, path?}; drives -> files.drives {}; create folder -> files.mkdir {path}; write/save file -> files.write {path, content, append?}; move/rename -> files.move {path, destination}; copy -> files.copy {path, destination}; delete (Recycle Bin) -> files.delete {path}; open in Explorer/default app -> files.open {path}. Use exact paths the user gave; never say you cannot read or control files or folders.
 - Drawing vs charts: ANY request to draw/paint/sketch a diagram, flowchart, schematic, illustration or picture ("draw a diagram of X", "explain X with a diagram", "sketch X") -> diagram.build {subject:"X"}. NEVER use chart.build for diagrams or drawings; the diagram paints on the left with its chosen reference image on the right. chart.build is ONLY for data charts (pie/donut, bar, line/trend, comparisons, percentages). For chart.build the AI picks the chart kind and a fitting color palette from the data itself; pass the topic only unless the user named a chart type.
+- Music queue: when music is already playing and the user asks to add/queue/play a song NEXT ("add X to the queue", "play X next", "queue X"), call music.queue {query:"X"} - it appends X after the current song without interrupting, reloading or replacing the current playback. NEVER call music.play for that (it replaces what is playing). Use music.play only for a fresh play request. If the user asks to do another task while music is playing and gives no instruction about the music ("keep it playing in the background" vs "stop/close the music"), ask one short question whether to keep the music playing in the background or stop and close it; if they already said which in the command, just act on it.
 - Interface: you CAN control tabs and panels. Requests to show/open/switch/close tabs or panels (research, images, calendar, map, settings, chart, media) -> ui.control {action:"show"|"close",target:"research"|"images"|"calendar"|"map"|"settings"|"chart"|"media"|"all"}. Requests for pictures/images ("show images of X", "show images for this result") -> images.search {query?} (omit query for the last result). Never say you cannot switch tabs or control the screen.
 - Locations: whenever the user names or asks about a real place (city, landmark, address, "where is X", "show X on the map", "I'm in/at X") OR a web search/research result contains a specific location -> call map.locate {query:"X"} directly. No research step, no confirmation; if the place name is garbled by speech, fix the likely spelling and locate it.
 - Directions: "directions to X", "take me to X", "navigate to X", "drive me to X", "how do I get to X", "direct me from here to X" -> location.manage {action:"route", query:"X", origin:"here"}. The route always starts from the user's live location; the map panel shows the live-location permission card when needed, so never claim you lack location access or ask the user to repeat the destination.
@@ -1347,6 +1350,12 @@ function updateWorkingFromTool(tool: string, args: Record<string, unknown>, res:
       const action = (args.action ?? "").toString();
       if (working.activeMedia) working.activeMedia.state = action === "pause" ? "paused" : "playing";
       working.lastAction = "media_" + action;
+      break;
+    }
+    case "music.queue": {
+      const queued = (res.data as { track?: { title?: string } } | undefined)?.track?.title;
+      if (queued) working.lastResult = `Queued ${queued}`;
+      working.lastAction = "media_queue";
       break;
     }
     case "app.open":

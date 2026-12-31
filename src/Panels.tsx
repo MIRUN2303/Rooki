@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useBentoGlow } from "./useBentoGlow";
 import type { Bi, ChartData, Lang, ResearchResult, SourceRef, Stat } from "./engine";
 import { findSimilarImages, type ImageRef } from "./research";
@@ -687,7 +687,7 @@ export function DataPanel({
             </button>
           </header>
 
-          {showDiagram && diagram ? (
+          {showDiagram && diagram && (
             <div className="panel-body diagram-body">
               <div className="diagram-wrap">
                 <img className="diagram-img" src={diagram.imageDataUrl} alt={`Diagram of ${diagram.subject}`} />
@@ -705,33 +705,45 @@ export function DataPanel({
                 </div>
               </div>
             </div>
-          ) : showMedia ? (
-            <div className="panel-body" style={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", padding: 0 }}>
+          )}
+          {/* media stays mounted while mediaOpen so background music keeps playing
+              even when the left panel is showing a diagram or chart */}
+          {media && mediaOpen && (
+            <div
+              className="panel-body"
+              style={{
+                flex: 1,
+                minHeight: 0,
+                overflowY: "auto",
+                display: showMedia ? "flex" : "none",
+                flexDirection: "column",
+                padding: 0,
+              }}
+            >
               <MediaWidget media={media} lang={lang} />
             </div>
-          ) : (
-            chart && (
-              <>
-                <div className="chart-wrap">
-                  <ChartHtml chart={chart} lang={lang} />
+          )}
+          {!showDiagram && !showMedia && chart && (
+            <>
+              <div className="chart-wrap">
+                <ChartHtml chart={chart} lang={lang} />
+              </div>
+              {chart.donut && (
+                <div className="chart-legend">
+                  {chart.donut.map((d, i) => (
+                    <span className="legend-item" key={i}>
+                      <i style={{ background: PALETTE[i % PALETTE.length] }} />
+                      {loc(d.label, lang)} · {d.value}%
+                    </span>
+                  ))}
                 </div>
-                {chart.donut && (
-                  <div className="chart-legend">
-                    {chart.donut.map((d, i) => (
-                      <span className="legend-item" key={i}>
-                        <i style={{ background: PALETTE[i % PALETTE.length] }} />
-                        {loc(d.label, lang)} · {d.value}%
-                      </span>
-                    ))}
-                  </div>
-                )}
-                <footer className="panel-foot">
-                  <span>
-                    {lang === "en" ? "Rendered from research data" : "由研究数据渲染"}
-                  </span>
-                </footer>
-              </>
-            )
+              )}
+              <footer className="panel-foot">
+                <span>
+                  {lang === "en" ? "Rendered from research data" : "由研究数据渲染"}
+                </span>
+              </footer>
+            </>
           )}
         </div>
       </div>
@@ -749,8 +761,24 @@ function MediaWidget({ media, lang }: { media: MediaItem | null; lang: Lang }) {
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [idx, setIdx] = useState<number>(media?.index ?? 0);
   const [maximized, setMaximized] = useState(false);
+  const baseQueue = useMemo(
+    () =>
+      media?.queue?.length
+        ? media.queue
+        : media?.track?.videoId
+          ? [{ videoId: media.track.videoId, title: media.track.title }]
+          : [],
+    [media]
+  );
+  const [queueState, setQueueState] = useState(baseQueue);
+  useEffect(() => {
+    setQueueState(baseQueue);
+  }, [baseQueue]);
+  const reportPlaying = (playing: boolean) => {
+    window.dispatchEvent(new CustomEvent("rooki-media-state", { detail: { playing } }));
+  };
 
-  const queue = media?.queue?.length ? media.queue : null;
+  const queue = queueState.length ? queueState : null;
   const currentId =
     queue && idx >= 0 && idx < queue.length
       ? queue[idx].videoId
@@ -760,7 +788,7 @@ function MediaWidget({ media, lang }: { media: MediaItem | null; lang: Lang }) {
   /* reset index when a NEW search replaces the item */
   useEffect(() => {
     setIdx(media?.index ?? 0);
-  }, [media?.query, media?.kind]);
+  }, [media]);
 
   const ytCommand = (func: string) => {
     frameRef.current?.contentWindow?.postMessage(
@@ -791,16 +819,47 @@ function MediaWidget({ media, lang }: { media: MediaItem | null; lang: Lang }) {
     return () => document.removeEventListener("fullscreenchange", fs);
   }, []);
 
-  /* voice control events from media.control */
+  /* voice control + queue events (media.control / music.queue) */
   useEffect(() => {
     const onMedia = (e: Event) => {
-      const action = (e as CustomEvent<{ action: string }>).detail?.action;
+      const detail = (e as CustomEvent<{
+        action?: string;
+        track?: { videoId?: string; title?: string };
+      }>).detail;
+      const action = detail?.action;
       if (!action) return;
-      (window as unknown as { __rookiMediaHandled?: boolean }).__rookiMediaHandled = true;
-      if (action === "pause") ytCommand("pauseVideo");
-      else if (action === "resume" || action === "play") ytCommand("playVideo");
-      else if (action === "next") step(1);
-      else if (action === "previous") step(-1);
+      const flag = window as unknown as {
+        __rookiMediaHandled?: boolean;
+        __rookiMediaQueued?: { videoId: string; title: string } | null;
+      };
+      if (action === "pause") {
+        ytCommand("pauseVideo");
+        reportPlaying(false);
+        flag.__rookiMediaHandled = true;
+      } else if (action === "resume" || action === "play") {
+        ytCommand("playVideo");
+        reportPlaying(true);
+        flag.__rookiMediaHandled = true;
+      } else if (action === "next") {
+        step(1);
+        reportPlaying(true);
+        flag.__rookiMediaHandled = true;
+      } else if (action === "previous") {
+        step(-1);
+        reportPlaying(true);
+        flag.__rookiMediaHandled = true;
+      } else if (action === "enqueue") {
+        const t = detail?.track;
+        if (t?.videoId) {
+          const item = { videoId: t.videoId, title: t.title || "Untitled" };
+          setQueueState((q) => {
+            if (q.some((x) => x.videoId === item.videoId)) return q;
+            return [...q, item];
+          });
+          flag.__rookiMediaQueued = item;
+          flag.__rookiMediaHandled = true;
+        }
+      }
     };
     window.addEventListener("rooki-media", onMedia);
     return () => window.removeEventListener("rooki-media", onMedia);
@@ -811,8 +870,17 @@ function MediaWidget({ media, lang }: { media: MediaItem | null; lang: Lang }) {
     const onMessage = (e: MessageEvent) => {
       try {
         const data = typeof e.data === "string" ? JSON.parse(e.data) : e.data;
-        if (data?.event === "infoDelivery" && data?.info?.playerState === 0) {
-          if (queue && idx < queue.length - 1) setIdx((i) => i + 1);
+        if (data?.event === "infoDelivery" && data?.info) {
+          const ps = data.info.playerState;
+          if (ps === 0) {
+            if (queue && idx < queue.length - 1) {
+              setIdx((i) => i + 1);
+              reportPlaying(true);
+            } else {
+              reportPlaying(false);
+            }
+          } else if (ps === 1) reportPlaying(true);
+          else if (ps === 2) reportPlaying(false);
         }
       } catch { /* not YT message */ }
     };

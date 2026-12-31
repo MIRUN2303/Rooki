@@ -176,8 +176,224 @@ const PAINT_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8">
     const r = c.getBoundingClientRect();
     return { x: (e.clientX - r.left) * c.width / r.width, y: (e.clientY - r.top) * c.height / r.height };
   }
-  window.__rookiSetBrush = (col, w) => { color = col || color; width = Math.max(1, Math.min(24, Number(w) || width)); };
+  window.__rookiSetBrush = (col, w) => { color = col || color; width = Math.max(1, Math.min(48, Number(w) || width)); };
   window.__rookiClear = () => { ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, c.width, c.height); };
+  window.__rookiSetRef = (dataUrl) => new Promise((resolve) => {
+    if (!dataUrl) { refImg.style.display = "none"; resolve(false); return; }
+    refImg.onload = () => { refImg.style.display = ""; resolve(true); };
+    refImg.onerror = () => resolve(false);
+    refImg.src = dataUrl;
+  });
+  /* Trace the reference image: quantize it into color layers, extract smooth
+     marching-squares contour curves for each layer (plus interior contours for
+     large fills), and return them as brush strokes in 0..100 canvas space. */
+  window.__rookiTraceReference = function () {
+    const img = refImg;
+    const iw = img.naturalWidth, ih = img.naturalHeight;
+    if (!iw || !ih) return null;
+    const GW = 84;
+    const GH = Math.max(24, Math.min(64, Math.round((GW * ih) / iw)));
+    const off = document.createElement("canvas");
+    off.width = GW; off.height = GH;
+    const octx = off.getContext("2d", { willReadFrequently: true });
+    octx.drawImage(img, 0, 0, GW, GH);
+    let data;
+    try { data = octx.getImageData(0, 0, GW, GH).data; } catch (e) { return null; }
+    const N = GW * GH;
+    const buckets = new Map();
+    for (let i = 0; i < N; i++) {
+      const r = data[i * 4], g = data[i * 4 + 1], b = data[i * 4 + 2], a = data[i * 4 + 3];
+      if (a < 40) continue;
+      if (r > 236 && g > 236 && b > 236) continue;
+      const key = ((r >> 5) << 6) | ((g >> 5) << 3) | (b >> 5);
+      let e = buckets.get(key);
+      if (!e) { e = [0, 0, 0, 0]; buckets.set(key, e); }
+      e[0] += r; e[1] += g; e[2] += b; e[3]++;
+    }
+    const rawPal = [];
+    buckets.forEach(function (e) { if (e[3] >= Math.max(3, N / 500)) rawPal.push([e[0] / e[3], e[1] / e[3], e[2] / e[3], e[3]]); });
+    rawPal.sort(function (a, b) { return b[3] - a[3]; });
+    const pal = [];
+    for (const c of rawPal) {
+      let merged = false;
+      for (const m of pal) {
+        if (Math.hypot(m[0] - c[0], m[1] - c[1], m[2] - c[2]) < 52) {
+          const tot = m[3] + c[3];
+          m[0] = (m[0] * m[3] + c[0] * c[3]) / tot;
+          m[1] = (m[1] * m[3] + c[1] * c[3]) / tot;
+          m[2] = (m[2] * m[3] + c[2] * c[3]) / tot;
+          m[3] = tot;
+          merged = true;
+          break;
+        }
+      }
+      if (!merged) pal.push(c.slice());
+      if (pal.length >= 9) break;
+    }
+    if (!pal.length) return null;
+    const cidx = new Int16Array(N).fill(-1);
+    const bg = new Uint8Array(N);
+    for (let i = 0; i < N; i++) {
+      const r = data[i * 4], g = data[i * 4 + 1], b = data[i * 4 + 2], a = data[i * 4 + 3];
+      if (a < 40 || (r > 236 && g > 236 && b > 236)) { bg[i] = 1; continue; }
+      let best = 0, bd = Infinity;
+      for (let k = 0; k < pal.length; k++) {
+        const dr = r - pal[k][0], dg = g - pal[k][1], db = b - pal[k][2];
+        const d = dr * dr + dg * dg + db * db;
+        if (d < bd) { bd = d; best = k; }
+      }
+      cidx[i] = best;
+    }
+    const cw = c.width, ch = c.height;
+    const scale = Math.min(cw / iw, ch / ih);
+    const dw = iw * scale, dh = ih * scale;
+    const ox = (cw - dw) / 2, oy = (ch - dh) / 2;
+    const mapX = function (gx) { return ((ox + (gx / GW) * dw) / cw) * 100; };
+    const mapY = function (gy) { return ((oy + (gy / GH) * dh) / ch) * 100; };
+    function toHex(col) {
+      return "#" + [0, 1, 2].map(function (i) {
+        const v = Math.max(0, Math.min(255, Math.round(col[i])));
+        return (v < 16 ? "0" : "") + v.toString(16);
+      }).join("");
+    }
+    function blurredMask(ci) {
+      const m = new Float32Array(N);
+      for (let i = 0; i < N; i++) m[i] = cidx[i] === ci ? 1 : 0;
+      const out = new Float32Array(N);
+      for (let y = 0; y < GH; y++) {
+        for (let x = 0; x < GW; x++) {
+          let s = 0, cnt = 0;
+          for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+              const xx = x + dx, yy = y + dy;
+              if (xx < 0 || yy < 0 || xx >= GW || yy >= GH) continue;
+              s += m[yy * GW + xx]; cnt++;
+            }
+          }
+          out[y * GW + x] = s / cnt;
+        }
+      }
+      return out;
+    }
+    function march(vals, iso) {
+      const at = function (x, y) { return x < 0 || y < 0 || x >= GW || y >= GH ? 0 : vals[y * GW + x]; };
+      const segs = [];
+      for (let y = 0; y < GH - 1; y++) {
+        for (let x = 0; x < GW - 1; x++) {
+          const a = at(x, y), b = at(x + 1, y), cc = at(x + 1, y + 1), d = at(x, y + 1);
+          const idx = (a >= iso ? 1 : 0) | (b >= iso ? 2 : 0) | (cc >= iso ? 4 : 0) | (d >= iso ? 8 : 0);
+          if (idx === 0 || idx === 15) continue;
+          const top = [x + (iso - a) / ((b - a) || 1e-9), y];
+          const right = [x + 1, y + (iso - b) / ((cc - b) || 1e-9)];
+          const bottom = [x + (iso - d) / ((cc - d) || 1e-9), y + 1];
+          const left = [x, y + (iso - a) / ((d - a) || 1e-9)];
+          const push = function (p, q) { segs.push([p, q]); };
+          switch (idx) {
+            case 1: case 14: push(left, top); break;
+            case 2: case 13: push(top, right); break;
+            case 3: case 12: push(left, right); break;
+            case 4: case 11: push(right, bottom); break;
+            case 5: push(left, top); push(right, bottom); break;
+            case 6: case 9: push(top, bottom); break;
+            case 7: case 8: push(left, bottom); break;
+            case 10: push(left, bottom); push(top, right); break;
+          }
+        }
+      }
+      return link(segs);
+    }
+    function keyOf(p) { return Math.round(p[0] * 1000) + "," + Math.round(p[1] * 1000); }
+    function link(segs) {
+      const adj = new Map();
+      for (let i = 0; i < segs.length; i++) {
+        const k1 = keyOf(segs[i][0]), k2 = keyOf(segs[i][1]);
+        if (!adj.has(k1)) adj.set(k1, []);
+        if (!adj.has(k2)) adj.set(k2, []);
+        adj.get(k1).push(i); adj.get(k2).push(i);
+      }
+      const used = new Array(segs.length).fill(false);
+      const lines = [];
+      function other(i, k) { return keyOf(segs[i][0]) === k ? segs[i][1] : segs[i][0]; }
+      for (let i = 0; i < segs.length; i++) {
+        if (used[i]) continue;
+        used[i] = true;
+        const line = [segs[i][0], segs[i][1]];
+        let closed = false;
+        for (let pass = 0; pass < 2 && !closed; pass++) {
+          for (let guard = 0; guard < segs.length + 2; guard++) {
+            const end = pass === 0 ? line[0] : line[line.length - 1];
+            const k = keyOf(end);
+            const cands = adj.get(k) || [];
+            let next = -1;
+            for (let j = 0; j < cands.length; j++) if (!used[cands[j]]) { next = cands[j]; break; }
+            if (next < 0) break;
+            used[next] = true;
+            const pt = other(next, k);
+            if (pass === 0) line.unshift(pt); else line.push(pt);
+            if (keyOf(pt) === keyOf(pass === 0 ? line[line.length - 1] : line[0])) { closed = true; break; }
+          }
+        }
+        lines.push({ pts: line, closed: closed });
+      }
+      return lines;
+    }
+    function smoothLine(pts, closed, samples) {
+      let p = pts;
+      if (p.length > 26) {
+        const step = Math.ceil(p.length / 26);
+        const th = [];
+        for (let i = 0; i < p.length; i += step) th.push(p[i]);
+        if (!closed) th.push(p[p.length - 1]);
+        p = th;
+      }
+      const n = p.length;
+      if (n < 2) return p;
+      const get = function (i) {
+        if (closed) return p[((i % n) + n) % n];
+        return p[Math.max(0, Math.min(n - 1, i))];
+      };
+      const out = [];
+      const segCount = closed ? n : n - 1;
+      for (let i = 0; i < segCount; i++) {
+        const p0 = get(i - 1), p1 = get(i), p2 = get(i + 1), p3 = get(i + 2);
+        for (let s = 0; s < samples; s++) {
+          const t = s / samples, t2 = t * t, t3 = t2 * t;
+          out.push([
+            0.5 * (2 * p1[0] + (-p0[0] + p2[0]) * t + (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * t2 + (-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * t3),
+            0.5 * (2 * p1[1] + (-p0[1] + p2[1]) * t + (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2 + (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * t3),
+          ]);
+        }
+      }
+      out.push(closed ? out[0] : p[n - 1]);
+      return out;
+    }
+    const strokes = [];
+    let totalPts = 0;
+    for (let ci = 0; ci < pal.length && strokes.length < 150; ci++) {
+      const cov = pal[ci][3] / N;
+      const vals = blurredMask(ci);
+      const levels = cov > 0.045 ? [0.5, 0.24, 0.76] : [0.5];
+      const col = toHex(pal[ci]);
+      const width = cov > 0.045 ? 3 + Math.min(5, cov * 26) : 2.6 + Math.min(2.5, cov * 60);
+      for (let li = 0; li < levels.length; li++) {
+        const lines = march(vals, levels[li]);
+        for (let ln = 0; ln < lines.length; ln++) {
+          const line = lines[ln];
+          if (line.pts.length < 2) continue;
+          const pts = smoothLine(line.pts, line.closed, 2);
+          if (pts.length < 2) continue;
+          const mapped = [];
+          for (let pi = 0; pi < pts.length; pi++) {
+            mapped.push([Math.round(mapX(pts[pi][0]) * 10) / 10, Math.round(mapY(pts[pi][1]) * 10) / 10]);
+          }
+          strokes.push({ color: col, width: Math.round(width * 10) / 10, points: mapped });
+          totalPts += mapped.length;
+          if (strokes.length >= 150 || totalPts > 6500) return strokes;
+        }
+      }
+    }
+    return strokes;
+  };
   c.addEventListener("pointerdown", (e) => {
     down = true; c.setPointerCapture?.(e.pointerId);
     const p = pos(e); ctx.strokeStyle = color; ctx.lineWidth = width; ctx.beginPath(); ctx.moveTo(p.x, p.y);
@@ -217,13 +433,13 @@ async function getPaintPage(url) {
   return page;
 }
 
-function cleanStrokes(raw) {
+function cleanStrokes(raw, maxStrokes = 40, maxPoints = 60) {
   if (!Array.isArray(raw)) return [];
   const out = [];
-  for (const s of raw.slice(0, 40)) {
+  for (const s of raw.slice(0, maxStrokes)) {
     if (!s || !Array.isArray(s.points)) continue;
     const pts = [];
-    for (const p of s.points.slice(0, 60)) {
+    for (const p of s.points.slice(0, maxPoints)) {
       let x, y;
       if (Array.isArray(p)) { x = Number(p[0]); y = Number(p[1]); }
       else if (p && typeof p === "object") { x = Number(p.x); y = Number(p.y); }
@@ -232,22 +448,85 @@ function cleanStrokes(raw) {
     }
     if (pts.length < 2) continue;
     const color = /^#[0-9a-f]{3,8}$/i.test(String(s.color || "")) ? String(s.color) : "#1e293b";
-    const width = Math.max(1, Math.min(24, Number(s.width) || 4));
+    const width = Math.max(1, Math.min(48, Number(s.width) || 4));
     out.push({ color, width, points: pts });
   }
   return out;
 }
 
+/* Catmull-Rom densify so coarse LLM polylines are painted as smooth curves
+   instead of straight strips. */
+function smoothPoints(pts, samples = 4, closed = false) {
+  const n = pts.length;
+  if (n < 2) return pts;
+  const get = (i) => {
+    if (closed) return pts[((i % n) + n) % n];
+    return pts[Math.max(0, Math.min(n - 1, i))];
+  };
+  const out = [];
+  const segCount = closed ? n : n - 1;
+  for (let i = 0; i < segCount; i++) {
+    const p0 = get(i - 1), p1 = get(i), p2 = get(i + 1), p3 = get(i + 2);
+    for (let s = 0; s < samples; s++) {
+      const t = s / samples, t2 = t * t, t3 = t2 * t;
+      out.push([
+        0.5 * (2 * p1[0] + (-p0[0] + p2[0]) * t + (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * t2 + (-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * t3),
+        0.5 * (2 * p1[1] + (-p0[1] + p2[1]) * t + (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2 + (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * t3),
+      ]);
+    }
+  }
+  out.push(closed ? out[0] : pts[n - 1]);
+  return out.map(([x, y]) => [Math.max(0, Math.min(100, x)), Math.max(0, Math.min(100, y))]);
+}
+
+async function fetchRefDataUrl(ref) {
+  const src = String(ref || "").trim();
+  if (!src) return null;
+  if (/^data:image\//i.test(src)) return src.length <= 8000000 ? src : null;
+  if (!/^https?:\/\//i.test(src)) return null;
+  try {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 15000);
+    const res = await fetch(src, {
+      signal: ctl.signal,
+      headers: { "User-Agent": "Mozilla/5.0 ROOKI-Paint", Accept: "image/*,*/*;q=0.8" },
+    }).finally(() => clearTimeout(timer));
+    if (!res.ok) return null;
+    const type = (res.headers.get("content-type") || "image/png").split(";")[0].trim();
+    if (!/^image\//i.test(type)) return null;
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (!buf.length || buf.length > 6000000) return null;
+    return `data:${type};base64,${buf.toString("base64")}`;
+  } catch {
+    return null;
+  }
+}
+
 async function paintDrawing({ title, ref, strokes }) {
-  const clean = cleanStrokes(strokes);
-  if (!clean.length) return { ok: false, error: "no valid strokes", drawn: 0 };
   const q = new URLSearchParams();
   if (title) q.set("title", String(title).slice(0, 120));
-  if (ref) q.set("ref", String(ref).slice(0, 500));
   const url = `http://127.0.0.1:${PORT}/paint?${q.toString()}`;
   try {
     const page = await getPaintPage(url);
-    await page.waitForTimeout(350);
+    await page.waitForTimeout(250);
+    let traced = [];
+    const refData = await fetchRefDataUrl(ref);
+    if (refData) {
+      const loaded = await page.evaluate((u) => window.__rookiSetRef?.(u), refData);
+      if (loaded) {
+        await page.waitForTimeout(120);
+        const raw = await page.evaluate(() => window.__rookiTraceReference?.() ?? null);
+        if (Array.isArray(raw)) traced = cleanStrokes(raw, 160, 140);
+      }
+    }
+    const useTraced = traced.length >= 4;
+    const clean = useTraced
+      ? traced
+      : cleanStrokes(strokes).map((st) => ({
+          ...st,
+          points: smoothPoints(st.points, 4, false),
+        }));
+    if (!clean.length) return { ok: false, error: "no valid strokes", drawn: 0 };
     const box = await page.locator("#c").boundingBox();
     if (!box) return { ok: false, error: "canvas not found", drawn: 0 };
     const toPx = ([nx, ny]) => [box.x + (box.width * nx) / 100, box.y + (box.height * ny) / 100];
@@ -259,15 +538,21 @@ async function paintDrawing({ title, ref, strokes }) {
       await page.mouse.down();
       for (let i = 1; i < st.points.length; i++) {
         const [x, y] = toPx(st.points[i]);
-        await page.mouse.move(x, y, { steps: 3 });
+        await page.mouse.move(x, y, { steps: 1 });
       }
       await page.mouse.up();
       drawn++;
-      await page.waitForTimeout(35);
+      await page.waitForTimeout(useTraced ? 4 : 14);
     }
-    await page.waitForTimeout(250);
+    await page.waitForTimeout(200);
     const shot = await page.screenshot({ type: "jpeg", quality: 82 });
-    return { ok: true, drawn, title: title || "", imageDataUrl: `data:image/jpeg;base64,${shot.toString("base64")}` };
+    return {
+      ok: true,
+      drawn,
+      traced: useTraced,
+      title: title || "",
+      imageDataUrl: `data:image/jpeg;base64,${shot.toString("base64")}`,
+    };
   } catch (e) {
     return { ok: false, error: e?.message ?? String(e), drawn: 0 };
   }

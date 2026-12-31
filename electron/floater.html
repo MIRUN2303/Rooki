@@ -369,9 +369,11 @@
       if (now - lastWaveAt < 32) return;
       lastWaveAt = now;
       const t = now * 0.001;
-      const active = phase === "listening" || phase === "thinking" || phase === "researching" || phase === "speaking";
+      /* listening gets the same lively wave energy as speaking */
+      const speakingLike = phase === "speaking" || phase === "listening";
+      const active = speakingLike || phase === "thinking" || phase === "researching";
       smoothLevel += (audioLevel - smoothLevel) * 0.2;
-      const pulse = active ? 0.26 + 0.16 * Math.sin(t * 5.2) : 0;
+      const pulse = active ? (speakingLike ? 0.46 + 0.24 * Math.sin(t * 5.2) : 0.26 + 0.16 * Math.sin(t * 5.2)) : 0;
       const eff = Math.max(0, Math.min(1, Math.max(smoothLevel, pulse)));
       const rgb = STATE_RGB[phase] || STATE_RGB.idle;
       const cx = WAVE_SIZE / 2;
@@ -380,9 +382,9 @@
       const rings = 3;
       for (let i = 0; i < rings; i++) {
         const base = 21 + i * 4.6;
-        const amp = (active ? 1.2 + eff * 5.2 : 0.55) * (1 - i * 0.16);
+        const amp = (active ? (speakingLike ? 2.2 + eff * 6.6 : 1.2 + eff * 5.2) : 0.55) * (1 - i * 0.16);
         const dir = i % 2 ? -1 : 1;
-        const speed = (active ? (phase === "speaking" ? 4.4 : 2.8) : 1.1) * dir;
+        const speed = (active ? (speakingLike ? 4.4 : 2.8) : 1.1) * dir;
         wctx.beginPath();
         for (let s = 0; s <= 72; s++) {
           const a = (Math.PI * 2 * s) / 72;

@@ -245,6 +245,31 @@ export function parseLocatePhrase(raw: string): string | null {
   return q;
 }
 
+/* Queue commands ("add X to the queue", "play X next", "queue X") -> song query.
+   Only named tracks match; bare "next song" falls through to the AI. */
+export function parseQueuePhrase(raw: string): string | null {
+  const t = String(raw ?? "")
+    .trim()
+    .replace(/^(?:please|hey\s+rooki|rooki|can\s+you|could\s+you|would\s+you)[,\s]+/i, "")
+    .replace(/[.!?]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!t || /[\u4e00-\u9fa5]/.test(t)) return null;
+  const m =
+    /^(?:add|put|queue|append)\s+(.+?)\s+(?:to|in|into|on)\s+(?:the\s+)?(?:queue|playlist|up\s*next)$/i.exec(t) ||
+    /^(?:add|put|queue)\s+(.+?)\s+to\s+play\s+next$/i.exec(t) ||
+    /^(?:play|add|put|queue)\s+(.+?)\s+(?:next|after\s+this(?:\s+(?:song|track|one))?)$/i.exec(t) ||
+    /^queue\s+(?:up\s+)?(.+)$/i.exec(t);
+  if (!m) return null;
+  const q = m[1]
+    .replace(/^(?:the|a|an)\s+/i, "")
+    .replace(/^next\s+(?:song|track)\s*:?\s*/i, "")
+    .trim();
+  if (q.length < 2) return null;
+  if (/^(?:it|this|that|the next song|next song|next track|the next track|next)$/i.test(q)) return null;
+  return q;
+}
+
 export function needsResearchReply(lang: Lang): string {
   return lang === "en"
     ? "I don't have that on hand yet. Want me to look it up?"

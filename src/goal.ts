@@ -671,10 +671,10 @@ export async function drawingStrokes(
   subject: string,
   refUrl?: string
 ): Promise<Stroke[]> {
-  const sys = `You are a simple line artist. Draw "${subject}" on a 100x100 canvas (x right, y down).
+  const sys = `You are a skilled ink and marker artist. Draw "${subject}" on a 100x100 canvas (x right, y down).
 Reply JSON only: {"strokes":[{"color":"#1e293b","width":4,"points":[[x,y],[x,y],...]}]}
-Use 8-24 strokes with 2-14 points each, clean shapes centered between 10 and 90.`;
-  const user = `Subject: ${subject}${refUrl ? `\nReference image: ${refUrl}` : ""}\nReturn the stroke JSON.`;
+Use 14-32 curved brush strokes with 5-16 control points each. Trace outlines with smooth curves and arcs (never straight strips or horizontal scanline fills for organic shapes), follow the form with interior shading strokes, vary brush widths like a real brush (2-10), and match the reference image's composition, colors and proportions closely. Keep shapes centered between 6 and 94.`;
+  const user = `Subject: ${subject}${refUrl ? `\nReference image (match its shapes and layout closely): ${refUrl}` : ""}\nReturn the stroke JSON.`;
   const raw = await llmJson<RawStrokes>(settings, sys, user, {
     purpose: "draw",
     maxTokens: 1200,
@@ -694,6 +694,7 @@ export interface PaintPayload {
 export interface PaintResult {
   ok: boolean;
   drawn?: number;
+  traced?: boolean;
   imageDataUrl?: string;
   error?: string;
   siteUrl?: string;

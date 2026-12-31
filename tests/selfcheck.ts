@@ -741,6 +741,17 @@ const f2 = sc.followTaskTick(f1.watch, { title: "report", status: "completed", l
 assert(f2.notice?.kind === "completed" && f2.notice.done && f2.watch === null, "completed task notifies and stops watching");
 assert(sc.followTaskTick(w0, undefined).watch === null, "deleted task stops watching");
 
+/* ---- music queue phrases: named tracks queue without replacing current song ---- */
+const q1 = eng.parseQueuePhrase("add coldplay yellow to the queue");
+assert(q1 === "coldplay yellow", `queue phrase extracts track (${q1})`);
+const q2 = eng.parseQueuePhrase("play arijit singh next");
+assert(q2 === "arijit singh", `play X next extracts track (${q2})`);
+const q3 = eng.parseQueuePhrase("queue up shape of you");
+assert(q3 === "shape of you", `queue up extracts track (${q3})`);
+assert(eng.parseQueuePhrase("add the next song to the queue") === null, "bare next song leaves resolution to the AI");
+assert(eng.parseQueuePhrase("show the map") === null, "plain task is not a queue command");
+assert(!!tl.toolByName("music.queue"), "music.queue tool is registered");
+
 /* ---- AI-adjustable layout: per-panel size variants + arrangement ---- */
 assert(ui.normalizeUiSize("wide") === "wide" && ui.normalizeUiSize("maximized") === "full" && ui.normalizeUiSize("slim") === "compact", "size aliases normalize");
 const sizedCmd = ui.parseUiCommand({ action: "show", target: "calendar", size: "wide" });
