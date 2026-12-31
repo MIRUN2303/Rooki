@@ -13,6 +13,8 @@ import {
 } from "./engine";
 import {
   llmJson,
+  loadSettings,
+  anyProviderConfigured,
   lastResearchResult,
   rememberRequest,
   rememberResult,
@@ -69,6 +71,29 @@ export function imageSearchQuery(raw: string): string {
 type ImageCandidate = ImageRef & { index?: number; provider?: string };
 
 const IMG_BAD_TITLE = /(?:logo|seal|icon|coat[ _]of[ _]arms|emblem|diagram|map|chart|flag|poster|banner|screenshot|sprite|avatar|badge)/i;
+const IMG_GENERIC = new Set([
+  "diagram", "diagrams", "flowchart", "chart", "drawing", "drawings", "sketch", "sketches",
+  "illustration", "illustrations", "photo", "photos", "image", "images", "picture", "pictures",
+  "easy", "simple", "labeled", "labelled", "explain",
+]);
+
+export function imageWantsDiagram(query: string): boolean {
+  return /\b(?:diagram|flowchart|flow chart|schematic|sketch|drawing|illustration)\b/i.test(query);
+}
+
+/* deterministic relevance gate: a result must actually carry the query's subject
+   tokens, not just one generic word like "diagram" or "image" */
+export function imageIsRelevant(query: string, im: { title?: string; pageTitle?: string; source?: string }): boolean {
+  const qTok = imageTokens(query);
+  const subject = qTok.filter((t) => !IMG_GENERIC.has(t));
+  const need = subject.length ? subject : qTok;
+  if (!need.length) return true;
+  const text = `${im.title ?? ""} ${im.pageTitle ?? ""} ${im.source ?? ""}`;
+  const hay = text.toLowerCase();
+  const toks = new Set(imageTokens(text));
+  const hit = need.filter((w) => toks.has(w) || hay.includes(w)).length;
+  return hit >= Math.max(1, Math.ceil(need.length * 0.6));
+}
 
 function imageTokens(s: string): string[] {
   return String(s ?? "")
@@ -99,6 +124,7 @@ function nearDuplicateImage(a: ImageCandidate, b: ImageCandidate): boolean {
 function rankImageList(imgs: ImageCandidate[], query: string): ImageCandidate[] {
   const terms = imageTokens(query);
   const phrase = terms.join(" ");
+  const wantDiagram = imageWantsDiagram(query);
   const seen = new Set<string>();
   return imgs
     .map((im) => {
@@ -111,7 +137,9 @@ function rankImageList(imgs: ImageCandidate[], query: string): ImageCandidate[] 
       if (terms.length > 1 && (title.toLowerCase().includes(phrase) || hay.includes(phrase))) score += 35;
       if (im.source && /^https?:\/\//.test(im.source)) score += 6; /* image came from a researched page */
       if (im.provider === "official") score += 90; /* brand's own website wins */
-      if (IMG_BAD_TITLE.test(title)) score -= 32;
+      const wantDiagramTitle = wantDiagram && /(?:diagram|flow\s*chart|schematic|sketch|drawing|illustration)/i.test(`${title} ${im.pageTitle ?? ""}`);
+      if (wantDiagramTitle) score += 16;
+      if (IMG_BAD_TITLE.test(title) && !wantDiagramTitle) score -= 32;
       if (im.width && im.width >= 800) score += 8;
       if (im.height && im.height >= 600) score += 4;
       if (im.width && im.height) {
@@ -212,7 +240,8 @@ async function wikiPageImages(query: string, signal: AbortSignal): Promise<Image
     if (!thumb || !orig) continue;
     const title = p.title ?? "";
     if (/\.svg/i.test(thumb) || /\.svg/i.test(orig)) continue;
-    if (/(?:logo|seal|icon|coat of arms|emblem|diagram)/i.test(title)) continue;
+    if (/(?:logo|seal|icon|coat of arms|emblem)/i.test(title)) continue;
+    if (!imageWantsDiagram(query) && /diagram/i.test(title)) continue;
     out.push({
       url: orig,
       thumb,
@@ -325,13 +354,71 @@ async function officialWebsiteImages(query: string, signal: AbortSignal): Promis
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+/* crawl real result pages (web search -> top pages -> their images) so photos
+   of current/real-world subjects come from actual websites, not only Commons */
+async function webResultImages(query: string, signal: AbortSignal): Promise<ImageCandidate[]> {
+  try {
+    const results = await Promise.race([
+      webSearch(query),
+      new Promise<ResearchSource[]>((resolve) => setTimeout(() => resolve([]), 9000)),
+    ]);
+    const urls = results
+      .map((r) => r.url)
+      .filter((u) => /^https?:\/\//i.test(u))
+      .filter((u) => !/youtube\.com|facebook\.com|instagram\.com|twitter\.com|x\.com|pinterest\.|tiktok\.com/i.test(u))
+      .slice(0, 4);
+    if (!urls.length) return [];
+    return await webPageImages(urls, query, signal, "site");
+  } catch {
+    return [];
+  }
+}
+
+/* AI relevance check over candidate metadata (title/page/source). Returns null
+   when the model is unavailable or replies malformed; [] when it rejected all. */
+async function validateImagesWithAI(
+  query: string,
+  cands: ImageCandidate[],
+  settings: Settings
+): Promise<ImageCandidate[] | null> {
+  if (!cands.length || !anyProviderConfigured(settings)) return null;
+  const lines = cands
+    .slice(0, 12)
+    .map((im, i) => `${i}. title="${truncate(im.title, 90)}" page="${truncate(im.pageTitle ?? "", 70)}" source="${truncate(im.source ?? "", 90)}"`)
+    .join("\n");
+  const prompt = `You validate image search results for the user's request. Judge only from the metadata (title, page, source).
+Return JSON: {"relevant":[indices]}
+Rules:
+- Keep only images that genuinely show the requested subject.
+- If the request asks for a diagram/drawing/sketch/flowchart, keep actual diagrams/drawings of that subject; drop photos of unrelated things, logos, icons, flags, maps.
+- Drop results that only share a generic word; never keep irrelevant items to fill a quota.
+- If none are relevant return {"relevant":[]}.`;
+  try {
+    const res = await llmJson<{ relevant?: unknown }>(
+      settings,
+      prompt,
+      `Request: "${truncate(query, 180)}"\nCandidates:\n${lines}`,
+      { purpose: "image_select", maxTokens: 160, temperature: 0 }
+    );
+    if (!res || !Array.isArray(res.relevant)) return null;
+    const ok = new Set<number>();
+    for (const v of res.relevant) {
+      const n = Number(v);
+      if (Number.isInteger(n) && n >= 0 && n < cands.length) ok.add(n);
+    }
+    return [...ok].sort((a, b) => a - b).map((i) => cands[i]);
+  } catch {
+    return null;
+  }
+}
+
 export async function searchImages(
   query: string,
   sourceUrls: string[] = [],
-  opts: { officialOnly?: boolean } = {}
+  opts: { officialOnly?: boolean; settings?: Settings } = {}
 ): Promise<{ images: ImageRef[]; links: ImageRef[] }> {
   const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), 25000);
+  const t = setTimeout(() => ctrl.abort(), 30000);
   const raw = String(query ?? "").trim();
   const q = imageSearchQuery(raw) || raw;
   if (!q) {
@@ -360,31 +447,66 @@ export async function searchImages(
     })();
     const wikiTask = wikiPageImages(q, ctrl.signal).catch(() => [] as ImageCandidate[]);
     const siteTask = webPageImages(sourceUrls, q, ctrl.signal);
+    /* crawl web result pages for real subject photos/diagrams */
+    const crawledTask = !opts.officialOnly && !sourceUrls.length
+      ? webResultImages(q, ctrl.signal).catch(() => [] as ImageCandidate[])
+      : Promise.resolve([] as ImageCandidate[]);
     /* brand/company requests: pull from the official website first */
     const officialTask = !sourceUrls.length || opts.officialOnly
       ? officialWebsiteImages(q, ctrl.signal).catch(() => [] as ImageCandidate[])
       : Promise.resolve([] as ImageCandidate[]);
-    const [commons, wiki, site, official] = await Promise.all([
+    const [commons, wiki, site, crawled, official] = await Promise.all([
       commonsTask.catch(() => [] as ImageCandidate[]),
       wikiTask,
       siteTask,
+      crawledTask,
       officialTask,
     ]);
     const officialRanked = rankImageList(official, q);
     const restRanked = rankImageList(
-      [...site, ...commons.map((c) => ({ ...c, index: (c.index ?? 0) + 1 })), ...wiki],
+      [...site, ...crawled, ...commons.map((c) => ({ ...c, index: (c.index ?? 0) + 1 })), ...wiki],
       q
     );
     const seen = new Set<string>();
     const ranked: ImageCandidate[] = [];
-    for (const im of [...officialRanked, ...restRanked]) {
+    const pushUnique = (im: ImageCandidate) => {
       const key = String(im.url).replace(/^https?:\/\//i, "").replace(/[?#].*$/, "");
-      if (!key || seen.has(key)) continue;
+      if (!key || seen.has(key)) return;
       seen.add(key);
       ranked.push(im);
+    };
+    for (const im of [...officialRanked, ...restRanked]) pushUnique(im);
+
+    const isRelevant = (im: ImageCandidate) => im.provider === "official" || imageIsRelevant(q, im);
+    /* fewer than 3 relevant hits -> widen with extra query variants (commons) */
+    if (ranked.filter(isRelevant).length < 3 && !opts.officialOnly) {
+      const variants = new Set<string>();
+      const short = imageTokens(q).slice(0, 2).join(" ");
+      if (short && short !== q) variants.add(short);
+      if (raw && raw.toLowerCase() !== q) variants.add(raw.toLowerCase());
+      if (imageWantsDiagram(q) && !/\bdiagram\b/i.test(q)) variants.add(`${q} diagram`);
+      const extra = await Promise.all(
+        [...variants].slice(0, 3).map((v) => commonsImages(v, ctrl.signal).catch(() => [] as ImageCandidate[]))
+      );
+      for (const im of rankImageList(extra.flat(), q)) pushUnique(im);
+      ranked.sort((a, b) => (b.similarity ?? 0) - (a.similarity ?? 0));
     }
-    // guarantee official-site images lead the result set (including "bring it from their website")
-    const ordered = opts.officialOnly && officialRanked.length ? officialRanked : ranked;
+
+    const relevant = ranked.filter(isRelevant);
+    /* AI validation over top relevant candidates; keeps >=3 by topping up from the relevant pool */
+    const pool = relevant.length >= 3 ? relevant : [...relevant, ...ranked.filter((im) => !relevant.includes(im))];
+    let finalPool = pool;
+    if (!opts.officialOnly && pool.length) {
+      const settings = opts.settings ?? loadSettings();
+      const validated = await validateImagesWithAI(raw || q, pool.slice(0, 12), settings);
+      if (validated && validated.length >= 3) {
+        finalPool = validated;
+      } else if (validated && validated.length) {
+        const chosen = new Set(validated.map((im) => im.url));
+        finalPool = [...validated, ...pool.filter((im) => !chosen.has(im.url))];
+      }
+    }
+    const ordered = opts.officialOnly && officialRanked.length ? officialRanked : finalPool;
     return {
       images: pickMinimalImages(ordered, 3),
       links: (opts.officialOnly && officialRanked.length ? officialRanked : ranked).slice(0, 30),

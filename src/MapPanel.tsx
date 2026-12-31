@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, useCallback } from "react";
 import * as L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import {
-  getCurrentLocation,
+  getSavedLocation,
+  getDeviceLocation,
   setLocation,
   reverseGeocode,
   searchLocation,
@@ -22,15 +23,18 @@ interface PlaceHit {
 }
 
 interface RouteDetail {
-  origin: { latitude: number; longitude: number };
+  origin?: { latitude: number; longitude: number } | null;
   destination: { latitude: number; longitude: number; name: string };
   geometry: [number, number][];
-  bounds: { minLat: number; minLon: number; maxLat: number; maxLon: number };
+  bounds?: { minLat: number; minLon: number; maxLat: number; maxLon: number } | null;
   distanceMeters: number;
   durationSeconds: number;
   steps: string[];
   mode: string;
+  needsLive?: boolean;
 }
+
+type GeoPoint = { latitude: number; longitude: number; accuracy?: number };
 
 export interface MapSeed {
   id: number;
@@ -48,6 +52,7 @@ export interface MapSeed {
   durationSeconds?: number;
   steps?: string[];
   mode?: string;
+  needsLive?: boolean;
 }
 
 export const kmLabel = (m: number) => (m >= 1000 ? `${(m / 1000).toFixed(m >= 10000 ? 0 : 1)} km` : `${Math.round(m)} m`);
@@ -91,6 +96,15 @@ export default function MapPanel({ onClose, seed }: MapPanelProps) {
   const [infoLoading, setInfoLoading] = useState(false);
   const [routeInfo, setRouteInfo] = useState<{ km: string; eta: string; steps: string[]; mode: string } | null>(null);
   const [showSteps, setShowSteps] = useState(false);
+  const [liveLoc, setLiveLoc] = useState<GeoPoint | null>(null);
+  const [perm, setPerm] = useState<"unknown" | "prompt" | "granted" | "denied" | "unavailable">("unknown");
+  const [permBusy, setPermBusy] = useState(false);
+  const [permError, setPermError] = useState<string | null>(null);
+  const [pendingDest, setPendingDest] = useState<{
+    destination: { latitude: number; longitude: number; name: string };
+    mode: string;
+  } | null>(null);
+  const liveMarkerRef = useRef<L.Marker | null>(null);
 
   const clearMarkers = useCallback(() => {
     markersRef.current.forEach((m) => m.remove());
@@ -212,18 +226,16 @@ export default function MapPanel({ onClose, seed }: MapPanelProps) {
     setTimeout(() => map.invalidateSize(), 0);
     const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => map.invalidateSize()) : null;
     ro?.observe(container);
-    getCurrentLocation()
-      .then((loc) => {
-        if (loc && loc.latitude && loc.longitude && mapRef.current) {
-          mapRef.current.flyTo([loc.latitude, loc.longitude], 12, { duration: 1.2 });
-        }
-      })
-      .catch(() => {});
+    const saved = getSavedLocation();
+    if (saved && saved.latitude && saved.longitude) {
+      map.flyTo([saved.latitude, saved.longitude], 12, { duration: 1.2 });
+    }
     return () => {
       ro?.disconnect();
       map.remove();
       mapRef.current = null;
       readyRef.current = false;
+      liveMarkerRef.current = null;
     };
   }, []);
 
@@ -251,7 +263,7 @@ export default function MapPanel({ onClose, seed }: MapPanelProps) {
   const drawRouteFull = useCallback(
     (d: RouteDetail): boolean => {
       const map = mapRef.current;
-      if (!map || !readyRef.current) return false;
+      if (!map || !readyRef.current || !d.origin) return false;
       clearMarkers();
       setStatus("success");
       setQuery(`${d.destination.name} · route by ${d.mode}`);
@@ -307,19 +319,258 @@ export default function MapPanel({ onClose, seed }: MapPanelProps) {
     [clearMarkers]
   );
 
+  /* ---- live location: permission state, marker, route origin ---- */
+  const showLiveOnMap = useCallback((loc: GeoPoint, fly = false) => {
+    const attempt = (n = 0) => {
+      const map = mapRef.current;
+      if (!map || !readyRef.current) {
+        if (n < 40) setTimeout(() => attempt(n + 1), 200);
+        return;
+      }
+      liveMarkerRef.current?.remove();
+      liveMarkerRef.current = L.marker([loc.latitude, loc.longitude], {
+        icon: L.divIcon({
+          className: "rooki-marker-dot live",
+          html: `<div class="rooki-marker live"></div>`,
+          iconSize: [16, 16],
+          iconAnchor: [8, 8],
+        }),
+        interactive: false,
+        zIndexOffset: 500,
+      }).addTo(map);
+      if (fly) map.flyTo([loc.latitude, loc.longitude], 14, { duration: 1.1 });
+    };
+    attempt();
+  }, []);
+
+  useEffect(() => {
+    if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
+      setPerm("unavailable");
+      return;
+    }
+    let alive = true;
+    let status: PermissionStatus | null = null;
+    const apply = (s: PermissionState) =>
+      setPerm(s === "granted" ? "granted" : s === "denied" ? "denied" : "prompt");
+    try {
+      if (navigator.permissions?.query) {
+        navigator.permissions
+          .query({ name: "geolocation" as PermissionName })
+          .then((st) => {
+            if (!alive) return;
+            status = st;
+            apply(st.state);
+            st.onchange = () => {
+              if (alive) apply(st.state);
+            };
+          })
+          .catch(() => {
+            if (alive) setPerm("prompt");
+          });
+      } else {
+        setPerm("prompt");
+      }
+    } catch {
+      setPerm("prompt");
+    }
+    return () => {
+      alive = false;
+      if (status) status.onchange = null;
+    };
+  }, []);
+
+  const requestLiveLocation = useCallback(async (): Promise<GeoPoint | null> => {
+    if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
+      setPerm("unavailable");
+      setPermError("Live location isn't supported on this device.");
+      return null;
+    }
+    setPermBusy(true);
+    setPermError(null);
+    try {
+      const pos = await getDeviceLocation();
+      const loc: GeoPoint = { latitude: pos.latitude, longitude: pos.longitude, accuracy: pos.accuracy };
+      setLiveLoc(loc);
+      setPerm("granted");
+      showLiveOnMap(loc);
+      return loc;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const blocked = /denied|permission/i.test(msg);
+      if (blocked) setPerm("denied");
+      setPermError(
+        blocked
+          ? "Live location is blocked. Allow location for ROOKI in site/browser settings, then try again."
+          : `Couldn't read your live location${msg ? `: ${msg}` : ""}.`
+      );
+      return null;
+    } finally {
+      setPermBusy(false);
+    }
+  }, [showLiveOnMap]);
+
+  /* permission already granted before opening the map -> fetch silently */
+  useEffect(() => {
+    if (perm !== "granted" || liveLoc) return;
+    let cancelled = false;
+    getDeviceLocation()
+      .then((pos) => {
+        if (cancelled) return;
+        const loc: GeoPoint = { latitude: pos.latitude, longitude: pos.longitude, accuracy: pos.accuracy };
+        setLiveLoc(loc);
+        showLiveOnMap(loc);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [perm, liveLoc, showLiveOnMap]);
+
+  const startRoute = useCallback(
+    async (
+      org: { latitude: number; longitude: number },
+      destination: { latitude: number; longitude: number; name: string },
+      mode: string
+    ) => {
+      const m = (["driving", "walking", "cycling"].includes(mode) ? mode : "driving") as "driving" | "walking" | "cycling";
+      setStatus("searching");
+      let rt: import("./locationIntel").RouteResult | null = null;
+      let straightM = Math.hypot(destination.latitude - org.latitude, destination.longitude - org.longitude) * 111000;
+      try {
+        const li = await import("./locationIntel");
+        straightM = li.haversineMeters(org, destination);
+        rt = await li.route(org, { latitude: destination.latitude, longitude: destination.longitude }, m);
+      } catch {
+        /* straight-line fallback below */
+      }
+      if (rt) {
+        setStatus("success");
+        drawRouteFull({
+          origin: org,
+          destination,
+          geometry: rt.geometry,
+          bounds: rt.bounds,
+          distanceMeters: rt.distanceMeters,
+          durationSeconds: rt.durationSeconds,
+          steps: rt.steps,
+          mode: m,
+        });
+        return;
+      }
+      const map = mapRef.current;
+      setStatus("success");
+      if (map) {
+        clearMarkers();
+        originMarkerRef.current = L.marker([org.latitude, org.longitude], {
+          icon: markerIcon("origin", 14),
+          interactive: false,
+        }).addTo(map);
+        markersRef.current.push(
+          L.marker([destination.latitude, destination.longitude], { icon: markerIcon("primary", 18) }).addTo(map)
+        );
+        routeLineRef.current = L.polyline(
+          [[org.latitude, org.longitude] as [number, number], [destination.latitude, destination.longitude] as [number, number]],
+          { color: "#a78bfa", weight: 3, dashArray: "6 6", opacity: 0.9 }
+        ).addTo(map);
+        map.fitBounds(
+          [
+            [Math.min(org.latitude, destination.latitude), Math.min(org.longitude, destination.longitude)],
+            [Math.max(org.latitude, destination.latitude), Math.max(org.longitude, destination.longitude)],
+          ],
+          { padding: [70, 70], duration: 1.1 }
+        );
+      }
+      setRouteInfo({ km: kmLabel(straightM), eta: "—", steps: [], mode: m });
+      setShowSteps(false);
+      const hit: PlaceHit = {
+        name: destination.name || "Destination",
+        city: "",
+        region: "",
+        country: "",
+        latitude: destination.latitude,
+        longitude: destination.longitude,
+      };
+      setSelected(hit);
+      setPlaces([hit]);
+    },
+    [clearMarkers, drawRouteFull]
+  );
+
+  const beginRoute = useCallback(
+    (d: {
+      origin?: { latitude: number; longitude: number } | null;
+      destination: { latitude: number; longitude: number; name: string };
+      mode?: string;
+      needsLive?: boolean;
+    }) => {
+      setPermError(null);
+      setRouteInfo(null);
+      setStatus("idle");
+      setPendingDest({ destination: d.destination, mode: d.mode ?? "driving" });
+    },
+    []
+  );
+
+  /* pending destination + granted permission -> route from the live point */
+  useEffect(() => {
+    if (!pendingDest) return;
+    if (perm === "granted" && !liveLoc) {
+      void requestLiveLocation();
+      return;
+    }
+    if (perm === "granted" && liveLoc) {
+      const p = pendingDest;
+      setPendingDest(null);
+      void startRoute({ latitude: liveLoc.latitude, longitude: liveLoc.longitude }, p.destination, p.mode);
+    }
+  }, [pendingDest, perm, liveLoc, requestLiveLocation, startRoute]);
+
+  const allowLiveRoute = async () => {
+    const p = pendingDest;
+    if (!p) return;
+    const loc = await requestLiveLocation();
+    if (loc) {
+      setPendingDest(null);
+      void startRoute({ latitude: loc.latitude, longitude: loc.longitude }, p.destination, p.mode);
+    }
+  };
+
+  const useSavedForRoute = () => {
+    const p = pendingDest;
+    if (!p) return;
+    const saved = getSavedLocation();
+    const org =
+      saved && saved.latitude && saved.longitude
+        ? { latitude: saved.latitude, longitude: saved.longitude }
+        : origin;
+    if (!org) {
+      setPermError("No saved starting point — allow live location or search a place on the map first.");
+      return;
+    }
+    setPendingDest(null);
+    setPermError(null);
+    void startRoute(org, p.destination, p.mode);
+  };
+
   useEffect(() => {
     const onRoute = (e: Event) => {
-      pendingRouteRef.current = (e as CustomEvent).detail as RouteDetail;
+      const d = (e as CustomEvent).detail as RouteDetail;
+      if (!d) return;
+      if (d.needsLive || !d.origin) {
+        beginRoute(d);
+        return;
+      }
+      pendingRouteRef.current = d;
       const tryDraw = () => {
-        const d = pendingRouteRef.current;
-        if (d && drawRouteFull(d)) pendingRouteRef.current = null;
-        else setTimeout(tryDraw, 250);
+        const p = pendingRouteRef.current;
+        if (p && drawRouteFull(p)) pendingRouteRef.current = null;
+        else if (p) setTimeout(tryDraw, 250);
       };
       tryDraw();
     };
     window.addEventListener("rooki-map-route", onRoute);
     return () => window.removeEventListener("rooki-map-route", onRoute);
-  }, [drawRouteFull]);
+  }, [drawRouteFull, beginRoute]);
 
   /* seeds buffered by App when the panel was closed (events fired before mount) */
   useEffect(() => {
@@ -330,7 +581,11 @@ export default function MapPanel({ onClose, seed }: MapPanelProps) {
       if (readyRef.current) fn();
       else if (attempt < 40) setTimeout(() => whenReady(fn, attempt + 1), 200);
     };
-    if (seed.kind === "route" && seed.origin && seed.destination) {
+    if (seed.kind === "route" && seed.destination) {
+      if (seed.needsLive || !seed.origin) {
+        beginRoute({ destination: seed.destination, mode: seed.mode, needsLive: true });
+        return () => { cancelled = true; };
+      }
       const detail: RouteDetail = {
         origin: seed.origin,
         destination: seed.destination,
@@ -489,37 +744,14 @@ export default function MapPanel({ onClose, seed }: MapPanelProps) {
     setStatus("success");
   };
 
-  const handleDirections = async () => {
+  const handleDirections = () => {
     if (!selected) return;
-    const dest = `${selected.latitude},${selected.longitude}`;
-    const src = origin ? `${origin.latitude},${origin.longitude}` : "Current+Location";
-    if (!origin) {
-      window.open(`https://www.google.com/maps/dir/?api=1&origin=${src}&destination=${dest}`, "_blank");
+    const destination = { latitude: selected.latitude, longitude: selected.longitude, name: selected.name };
+    if (perm === "granted" && liveLoc) {
+      void startRoute({ latitude: liveLoc.latitude, longitude: liveLoc.longitude }, destination, "driving");
       return;
     }
-    setStatus("searching");
-    try {
-      const { route } = await import("./locationIntel");
-      const rt = await route(origin, { latitude: selected.latitude, longitude: selected.longitude }, "driving");
-      if (rt) {
-        setStatus("success");
-        drawRouteFull({
-          origin,
-          destination: { latitude: selected.latitude, longitude: selected.longitude, name: selected.name },
-          geometry: rt.geometry,
-          bounds: rt.bounds,
-          distanceMeters: rt.distanceMeters,
-          durationSeconds: rt.durationSeconds,
-          steps: rt.steps,
-          mode: "driving",
-        });
-        return;
-      }
-    } catch {
-      /* fall back to external directions */
-    }
-    setStatus("idle");
-    window.open(`https://www.google.com/maps/dir/?api=1&origin=${src}&destination=${dest}`, "_blank");
+    setPendingDest({ destination, mode: "driving" });
   };
 
   return (
@@ -562,48 +794,81 @@ export default function MapPanel({ onClose, seed }: MapPanelProps) {
           {status === "error" && <span className="map-error">Location not found</span>}
         </div>
 
-        <div className="map-container" ref={mapContainerRef} />
-
-        {routeInfo && (
-          <div className="map-route-chip">
-            <div className="map-route-line">
-              <span className="map-route-mode">{routeInfo.mode}</span>
-              <b>{routeInfo.km}</b>
-              <i>·</i>
-              <b>{routeInfo.eta}</b>
-              {routeInfo.steps.length > 0 && (
-                <button className="map-route-toggle" onClick={() => setShowSteps((v) => !v)}>
-                  {showSteps ? "Hide steps" : `${routeInfo.steps.length} steps`}
-                </button>
-              )}
-              <button className="map-route-x" onClick={() => setRouteInfo(null)} aria-label="clear route">×</button>
+        {pendingDest && (
+          <div className="map-perm" role="dialog" aria-label="Allow live location">
+            <div className="map-perm-text">
+              <b>Allow live location?</b>
+              <span>
+                To give directions from where you are to {pendingDest.destination.name.split(",")[0]}.
+              </span>
+              {permError && <em>{permError}</em>}
             </div>
-            {showSteps && (
-              <ol className="map-route-steps">
-                {routeInfo.steps.slice(0, 14).map((s, i) => <li key={i}>{s}</li>)}
-              </ol>
+            <div className="map-perm-acts">
+              <button className="map-perm-allow" disabled={permBusy} onClick={allowLiveRoute}>
+                {permBusy ? "Locating…" : perm === "denied" ? "Try again" : "Allow live location"}
+              </button>
+              <button className="map-perm-saved" disabled={permBusy} onClick={useSavedForRoute}>
+                Use saved location
+              </button>
+              <button
+                className="map-perm-x"
+                onClick={() => {
+                  setPendingDest(null);
+                  setPermError(null);
+                }}
+                aria-label="dismiss"
+              >
+                ×
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="map-stage">
+          <div className="map-container" ref={mapContainerRef} />
+
+          <div className="map-overlays">
+            {routeInfo && (
+              <div className="map-route-chip">
+                <div className="map-route-line">
+                  <span className="map-route-mode">{routeInfo.mode}</span>
+                  <b>{routeInfo.km}</b>
+                  <i>·</i>
+                  <b>{routeInfo.eta}</b>
+                  {routeInfo.steps.length > 0 && (
+                    <button className="map-route-toggle" onClick={() => setShowSteps((v) => !v)}>
+                      {showSteps ? "Hide steps" : `${routeInfo.steps.length} steps`}
+                    </button>
+                  )}
+                  <button className="map-route-x" onClick={() => setRouteInfo(null)} aria-label="clear route">×</button>
+                </div>
+                {showSteps && (
+                  <ol className="map-route-steps">
+                    {routeInfo.steps.slice(0, 14).map((s, i) => <li key={i}>{s}</li>)}
+                  </ol>
+                )}
+              </div>
+            )}
+
+            {places.length > 1 && (
+              <div className="map-suggest">
+                <span className="map-suggest-label">Did you mean</span>
+                {places.map((p, i) => (
+                  <button
+                    key={i}
+                    className={`map-suggest-chip${selected === p ? " active" : ""}`}
+                    onClick={() => handleSelect(p)}
+                  >
+                    {p.name.split(",")[0]}
+                    {p.country ? <em>{p.country}</em> : null}
+                  </button>
+                ))}
+              </div>
             )}
           </div>
-        )}
 
-        {places.length > 1 && (
-          <div className="map-suggest">
-            <span className="map-suggest-label">Did you mean</span>
-            {places.map((p, i) => (
-              <button
-                key={i}
-                className={`map-suggest-chip${selected === p ? " active" : ""}`}
-                onClick={() => handleSelect(p)}
-              >
-                {p.name.split(",")[0]}
-                {p.country ? <em>{p.country}</em> : null}
-              </button>
-            ))}
-          </div>
-        )}
-
-        {selected && (
-          <div className="map-location-card">
+          {selected && (
+            <div className="map-location-card">
             <div className="location-card-header">
               <div className="location-info">
                 <span className="location-name">{selected.name.split(",")[0]}</span>
@@ -653,7 +918,8 @@ export default function MapPanel({ onClose, seed }: MapPanelProps) {
               </button>
             </div>
           </div>
-        )}
+          )}
+        </div>
       </div>
 
       {tab === "images" && (
@@ -696,7 +962,7 @@ export default function MapPanel({ onClose, seed }: MapPanelProps) {
       )}
 
       <div className="map-footer">
-        <span>Click map to select · voice: "locate …" / "where is …"</span>
+        <span>Click map to select · voice: "locate …" / "directions to …"</span>
       </div>
     </div>
   );

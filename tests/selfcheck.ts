@@ -682,6 +682,10 @@ assert(eng.parseLocatePhrase("where is Coimbatore?") === "Coimbatore", "where is
 assert(eng.parseLocatePhrase("show Marine Beach on the map") === "Marine Beach", "show X on the map parses");
 assert(eng.parseLocatePhrase("I'm in Chennai") === "Chennai", "I'm in X parses");
 assert(eng.parseLocatePhrase("remind me to travel to Coimbatore at 5") === null, "reminder text is not a locate command");
+assert(eng.parseRoutePhrase("directions to Coimbatore") === "Coimbatore", "directions route parses");
+assert(eng.parseRoutePhrase("take me from here to the Eiffel Tower") === "Eiffel Tower", "from-here route parses");
+assert(eng.parseRoutePhrase("direct me from here to Chennai") === "Chennai", "direct-me route parses");
+assert(eng.parseRoutePhrase("where is Chennai") === null, "plain locate is not a route command");
 assert(eng.parseLocatePhrase("Call mom") === null, "plain chat is not a locate command");
 
 /* ---- map routing profiles and distance math ---- */
@@ -708,5 +712,17 @@ assert(
   bs.bootTarget(bootChecks.map((c) => ({ ...c, state: c.state === "running" ? "degraded" : c.state })), "loading_weights") === 100,
   "degraded boot still completes at 100"
 );
+
+/* ---- diagram tool: subject parsing, catalog presence, chart palette, image relevance ---- */
+assert(tl.diagramSubject("draw a diagram of the water cycle") === "water cycle diagram", "diagram subject normalized");
+assert(tl.diagramSubject("can you sketch a diagram of the solar system") === "solar system diagram", "conversational diagram subject");
+assert(tl.CATALOG.includes("diagram.build"), "diagram.build is in the AI tool catalog");
+assert(tl.normalizeChartColors("#7C5CFF, 35e0ff #bad")[0] === "#7c5cff", "chart palette normalizes hex");
+assert(tl.normalizeChartColors("not-a-color").length === 0, "chart palette drops junk");
+assert(rs.imageIsRelevant("water cycle diagram", { title: "Water cycle diagram.svg" }), "relevant diagram accepted");
+assert(!rs.imageIsRelevant("water cycle diagram", { title: "Logo of some company" }), "unrelated logo rejected");
+assert(!rs.imageIsRelevant("water cycle diagram", { title: "Diagram of a plant cell" }), "generic word alone is not relevant");
+assert(rs.imageIsRelevant("water cycle diagram", { title: "Photo", pageTitle: "The Water Cycle for Kids" }), "page title counts for relevance");
+assert(!vc.isMicLive() && !vc.isRecording(), "voice state starts honestly not listening");
 
 console.log("selfcheck OK");

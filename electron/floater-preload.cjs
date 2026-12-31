@@ -14,11 +14,17 @@ contextBridge.exposeInMainWorld("rookiFloat", {
     ipcRenderer.on("rooki:settings", listener);
     return () => ipcRenderer.removeListener("rooki:settings", listener);
   },
-  // current exchange (user utterance + ROOKI reply)
+  // current exchange (user utterance + ROOKI reply + full recent history)
   onConv: (cb) => {
     const listener = (_e, c) => cb(c);
     ipcRenderer.on("rooki:conv", listener);
     return () => ipcRenderer.removeListener("rooki:conv", listener);
+  },
+  // full recent conversation history (sent when the card finishes loading)
+  onHistory: (cb) => {
+    const listener = (_e, list) => cb(list);
+    ipcRenderer.on("rooki:history", listener);
+    return () => ipcRenderer.removeListener("rooki:history", listener);
   },
   // state (idle / listening / thinking / speaking / notice / error)
   onState: (cb) => {

@@ -38,7 +38,7 @@ import {
   geocodeAddress,
   reverseGeocode,
 } from "./weather";
-import { searchImages, type ResearchMode } from "./research";
+import { searchImages, type ImageRef, type ResearchMode } from "./research";
 import { parseUiCommand, type UiCommand, type UiResult } from "./uiControl";
 import type { ResearchResult } from "./engine";
 import {
@@ -48,9 +48,13 @@ import {
   isContinuationText,
   recallGoalState,
   rememberGoalState,
+  drawingStrokes,
+  fallbackStrokes,
   type GoalObservation,
   type GoalStep,
   type GoalSession,
+  type PaintResult,
+  type Stroke,
 } from "./goal";
 import {
   type InteractionType,
@@ -69,6 +73,8 @@ export interface ToolDeps {
   performOpen: (kind: "youtube" | "music", query: string, lang: "en" | "zh") => { query: string; kind: "video" | "music" };
   startResearch: (raw: string, lang: "en" | "zh", followUp: boolean, silent: boolean, mode?: ResearchMode) => Promise<ResearchResult | null>;
   stopAll: (lang: "en" | "zh") => void;
+  /** paint strokes on the ROOKI Paint page (returns the rendered PNG) */
+  paintDiagram?: (payload: { title: string; ref?: string; strokes: Stroke[] }) => Promise<PaintResult>;
   /** called after every tool execution (fast path + pipeline + research) */
   onTool?: (name: string, res: ToolResult) => void;
   /** persist a user name change into Settings (App wires it to saveSettings) */
@@ -350,6 +356,43 @@ export function normalizeChartSeries(input: unknown): ChartSeries | null {
     .filter((p) => p.label && isFinite(p.value));
   return pairs.length >= 2 ? pairs.slice(0, 8) : null;
 }
+/* AI-chosen chart palette: accept hex colors from a string or array, drop junk */
+export function normalizeChartColors(input: unknown): string[] {
+  const items = Array.isArray(input)
+    ? input
+    : typeof input === "string"
+      ? input.split(/[\s,]+/)
+      : [];
+  const out: string[] = [];
+  for (const it of items) {
+    const c = String(it ?? "").trim();
+    const m = /^#?([0-9a-f]{6})$/i.exec(c);
+    if (!m) continue;
+    const hex = `#${m[1].toLowerCase()}`;
+    if (!out.includes(hex)) out.push(hex);
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+/* "draw a diagram of the water cycle" -> "water cycle diagram" (the thing to draw,
+   independent of the command wrapper so the tool can be called from chat or AI) */
+export function diagramSubject(raw: string): string {
+  let s = String(raw ?? "")
+    .trim()
+    .replace(/^(?:please\s+|hey\s+)?(?:rooki[,\s]+)?(?:can\s+you\s+|could\s+you\s+|would\s+you\s+|will\s+you\s+)?(?:draw|paint|sketch|create|make|build|show|generate)\s+(?:me\s+|us\s+)?/i, "")
+    .replace(/^(?:a|an|the)\s+/i, "")
+    .replace(/^画(?:一个|一幅|一张)?\s*/, "")
+    .trim();
+  const m = /^(diagram|flowchart|flow\s+chart|schematic|mind\s*map|illustration|drawing)\s+(?:of|for|showing)\s+(.+)$/i.exec(s);
+  if (m) {
+    const kind = m[1].toLowerCase().replace(/^flow\s+chart$/, "flowchart");
+    const what = m[2].trim().replace(/^(?:a|an|the)\s+/i, "");
+    s = `${what} ${kind}`;
+  }
+  return s || "landscape";
+}
+
 export function donutPercent(values: number[]): number[] {
   const raw = values.map((v) => Math.max(0, v));
   const total = raw.reduce((s, v) => s + v, 0) || 1;
@@ -859,7 +902,7 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "map.locate",
-    desc: "locate/show a place on the map: args {query: 'Eiffel Tower'} — use for 'where is X', 'locate X', 'show X on the map', 'directions to X', or any discussion about a place. Opens the map panel with markers, images and info.",
+    desc: "locate/show a place on the map: args {query: 'Eiffel Tower'} — use for 'where is X', 'locate X', 'show X on the map', or any discussion about a place. Opens the map panel with markers, images and info. Directions/navigation use location.manage {action:'route'}.",
     permission: "auto",
     run: async (args) => {
       const query = String(args.query ?? "").trim();
@@ -941,6 +984,27 @@ const TOOLS: ToolDef[] = [
       if (action === "route" || action === "distance") {
         const dest = await resolvePlace(query);
         if (!dest) return { ok: false, error: `couldn't resolve "${query}"`, unsupported: true };
+        const wantsLive = !originLabel || /^(?:here|live|live location|my location|current location|current position)$/i.test(originLabel);
+        if (action === "route" && wantsLive) {
+          /* the map panel owns the live-location permission prompt and builds
+             the road route from the device position after the user allows it */
+          const destination = { latitude: dest.latitude, longitude: dest.longitude, name: dest.name };
+          window.dispatchEvent(new CustomEvent("rooki-map-route", {
+            detail: {
+              origin: null,
+              destination,
+              geometry: [],
+              bounds: null,
+              distanceMeters: 0,
+              durationSeconds: 0,
+              steps: [],
+              mode,
+              needsLive: true,
+            },
+          }));
+          window.dispatchEvent(new CustomEvent("rooki-map-open"));
+          return { ok: true, verified: true, data: { to: destination, mode, needsLive: true }, summary: `Directions to ${dest.name} ready — allow live location in the map to route from here.` };
+        }
         const origin = await resolveOrigin();
         if (!origin) return { ok: false, error: "no starting point — say where to start from", unsupported: true };
         const a = { latitude: origin.latitude, longitude: origin.longitude };
@@ -1292,10 +1356,21 @@ const TOOLS: ToolDef[] = [
     run: async (args, deps) => {
       const topic = String(args.topic ?? "").trim();
       if (!topic) return { ok: false, error: "no topic", unsupported: true };
-      const k = String(args.kind ?? "").toLowerCase();
-      const kind = k === "line" ? "line" : k === "bars" || k === "bar" ? "bars" : "donut";
+      type ChartKind = "donut" | "bars" | "line";
+      const kindFrom = (v: unknown): "" | ChartKind => {
+        const x = String(v ?? "").toLowerCase();
+        return x === "line" ? "line" : x === "bars" || x === "bar" ? "bars" : x === "donut" || x === "pie" ? "donut" : "";
+      };
+      const requestedKind = kindFrom(args.kind);
       const userText = String(deps.userText ?? "");
       const intent = chartRequestIntent(userText);
+      const textKind: "" | ChartKind = /\b(?:line|trend)\b|折线|趋势/i.test(userText)
+        ? "line"
+        : /\b(?:bar|bars|column|ranking)\b|柱状|条形/i.test(userText)
+          ? "bars"
+          : intent.pie || intent.percent
+            ? "donut"
+            : "";
       type SubRes = { topic: string | { en: string; zh: string }; answer: string | { en: string; zh: string }; sources: { name: string; url?: string }[] };
       const subText = (v: string | { en: string; zh: string }) => (typeof v === "string" ? v : v.en);
       const mk = (s: string, z = s) => ({ en: s, zh: z });
@@ -1306,55 +1381,73 @@ const TOOLS: ToolDef[] = [
       let pairs: ChartSeries | null = null;
       let chartTitle = "";
       let from = "research";
-      const extractFromReport = async (report: string): Promise<{ pairs: ChartSeries; title: string } | null> => {
-        const ask = `You extract data for a chart from a research report. Use the user's message and the report.
-Return JSON: {"title":"short chart title","kind":"donut|bars|line","labels":["A","B","C"],"values":[60,25,15]}
+      let aiKind: "" | ChartKind = "";
+      let aiColors: string[] = [];
+      type ExtractOut = { pairs: ChartSeries; title: string; kind: "" | ChartKind; colors: string[] };
+      type ExtractRes = { title?: string; kind?: unknown; labels?: unknown; values?: unknown; colors?: unknown; palette?: unknown };
+      const readExtract = (chart: ExtractRes | null, fallbackTitle: string): ExtractOut | null => {
+        const got = normalizeChartSeries(chart);
+        if (!got || !chart) return null;
+        const colors = normalizeChartColors(chart.colors ?? chart.palette);
+        return {
+          pairs: got,
+          title: String(chart.title ?? "") || fallbackTitle,
+          kind: kindFrom(chart.kind),
+          colors,
+        };
+      };
+      const extractFromReport = async (report: string): Promise<ExtractOut | null> => {
+        const ask = `You analyze a research report, extract its data, and choose the chart that explains it best.
+Return JSON: {"title":"short chart title","kind":"donut|bars|line","labels":["A","B","C"],"values":[60,25,15],"colors":["#7c5cff","#35e0ff","#c86bff"]}
 - 2 to 8 items — NEVER a single data point. A chart with one slice at 100% is wrong.
 - If the report gives a total, SPLIT it into the real sub-parts present in the report (years, urban/rural, age groups, districts, religion, literacy, regions...). Only use facts the report actually contains.
 - If the user listed numbers (e.g. "2021 is 73.8 million, growth 14.3% from 2001 to 2011"), chart THOSE numbers (e.g. 2001 / 2011 / 2021).
-- kind: donut for percentage/breakdown, bars for comparisons, line for trends over time
-- match the requested chart kind (${kind}) unless the data clearly needs another
+- Choose kind from the data and the user's intent: donut for a parts-of-a-whole percentage breakdown, line for a trend/change over time, bars for comparing or ranking categories. ${requestedKind ? `The caller suggested ${requestedKind}, but pick the best fit unless the user explicitly asked.` : "Pick the best fit yourself."}
+- colors: 2 to 6 hex colors that suit the subject (pass a palette, not all one color)
 - if the user gave specific numbers, chart THOSE numbers exactly`;
         const run = async (hint: string) =>
-          llmJson<{ title: string; kind: "donut" | "bars" | "line"; labels: string[]; values: number[] }>(
+          llmJson<ExtractRes>(
             deps.settings,
             ask + hint,
             `User: ${truncate(userText, 800)}
 Report: ${truncate(report, 5000)}`,
-            { purpose: "chart", maxTokens: 400, temperature: 0.2 }
+            { purpose: "chart", maxTokens: 500, temperature: 0.2 }
           );
         let chart = await run("");
-        const toPairs = () => normalizeChartSeries(chart);
-        if (!toPairs()) {
+        if (!normalizeChartSeries(chart)) {
           chart = await run(
             "\nYour chart had fewer than 2 usable items. Split the data into at least 2 parts using the real facts in the report (years, urban/rural, regions, categories)."
           );
         }
-        const got = toPairs();
-        return got && chart ? { pairs: got, title: chart.title || topic } : null;
+        return readExtract(chart, topic);
       };
       if (resMatches && res) {
         const got = await extractFromReport(`${subText(res.answer)}\n\nSources: ${res.sources.map((s) => s.name).join(", ")}`);
         if (got) {
           pairs = got.pairs;
           chartTitle = got.title;
+          aiKind = got.kind;
+          aiColors = got.colors;
         }
       } else if (hasInline) {
-        const ask = `The user gave the data themselves. Extract it into a chart series.
-Return JSON: {"title":"short chart title","kind":"donut|bars|line","labels":["A","B","C"],"values":[60,25,15]}
+        const ask = `The user gave the data themselves. Extract it into a chart series and choose the chart type and colors.
+Return JSON: {"title":"short chart title","kind":"donut|bars|line","labels":["A","B","C"],"values":[60,25,15],"colors":["#7c5cff","#35e0ff"]}
 - 2 to 8 items, in the user's given order. Use ONLY numbers the user typed — never invent values.
-- kind: donut for percentage/breakdown, bars for comparisons, line for trends over time
-- match the requested chart kind (${kind}) unless the data clearly needs another`;
-        const chart = await llmJson<{ title: string; kind: "donut" | "bars" | "line"; labels: string[]; values: number[] }>(
+- Choose kind from the data: donut for a percentage/parts-of-a-whole breakdown, line for a trend over time, bars for comparing/ranking categories. ${requestedKind ? `Caller suggested ${requestedKind}.` : "Pick the best fit yourself."}
+- colors: 2 to 6 hex colors that suit the subject
+- respect an explicit chart type the user asked for`;
+        const chart = await llmJson<ExtractRes>(
           deps.settings,
           ask,
           `User message: ${truncate(userText, 800)}`,
-          { purpose: "chart", maxTokens: 400, temperature: 0.2 }
+          { purpose: "chart", maxTokens: 500, temperature: 0.2 }
         );
-        const got = normalizeChartSeries(chart);
+        const got = readExtract(chart, topic);
         if (got) {
-          pairs = got;
-          chartTitle = chart?.title || topic;
+          pairs = got.pairs;
+          chartTitle = got.title;
+          aiKind = got.kind;
+          aiColors = got.colors;
           from = "inline";
         }
       } else if (lastChart && isChartReference(topic)) {
@@ -1368,13 +1461,17 @@ Return JSON: {"title":"short chart title","kind":"donut|bars|line","labels":["A"
         if (!got) return { ok: false, error: "could not analyze data", unsupported: true };
         pairs = got.pairs;
         chartTitle = got.title;
+        aiKind = got.kind;
+        aiColors = got.colors;
       }
 
       if (!pairs) return { ok: false, error: "could not analyze data", unsupported: true };
       const raw = pairs.map((p) => p.value);
-      let kindOut = kind;
+      /* chart type: explicit user wording > chart AI's analysis > caller arg > fallback */
+      let kindOut: ChartKind = textKind || aiKind || requestedKind || "donut";
       /* data-first: donut only for a few slices, unless the user asked for one */
-      if (kindOut === "donut" && pairs.length > 4 && !intent.percent && !intent.pie) kindOut = "bars";
+      if (kindOut === "donut" && pairs.length > 4 && !intent.percent && !intent.pie && !textKind) kindOut = "bars";
+      const colors = aiColors.length ? aiColors : normalizeChartColors(args.colors ?? args.palette);
       const ints = donutPercent(raw);
       const data = {
         kind: kindOut,
@@ -1388,6 +1485,7 @@ Return JSON: {"title":"short chart title","kind":"donut|bars|line","labels":["A"
         max: kindOut === "donut" ? 100 : Math.max(...raw, 1),
         labels: pairs.map((p) => p.label),
         horizontal: kindOut === "bars" && intent.horizontal,
+        ...(colors.length ? { colors } : {}),
         ...(kindOut === "donut"
           ? { donut: pairs.map((p, i) => ({ label: mk(p.label), value: ints[i] })) }
           : kindOut === "bars"
@@ -1400,6 +1498,63 @@ Return JSON: {"title":"short chart title","kind":"donut|bars|line","labels":["A"
     render: (d) => {
       const r = d as { kind: string; title: { en: string }; donut?: unknown[]; bars?: unknown[]; points?: number[] };
       return `${r.kind} chart: ${r.title?.en ?? ""} — ${(r.donut ?? r.bars ?? r.points ?? []).length} data points`;
+    },
+  },
+  {
+    name: "diagram.build",
+    desc: "draw a diagram/flowchart/schematic/sketch in the left diagram panel (reference image shown on the right) — args {subject, referenceQuery?}. Use for ANY draw/paint/sketch/diagram/flowchart/illustration request. NEVER use chart.build for diagrams.",
+    permission: "auto",
+    run: async (args, deps) => {
+      const raw = String(args.subject ?? args.topic ?? args.goal ?? args.query ?? deps.userText ?? "").trim();
+      const subject = diagramSubject(raw);
+      const refQuery = String(args.referenceQuery ?? "").trim() || subject;
+      let reference: ImageRef | null = null;
+      try {
+        const refQ = /\b(?:diagram|flow\s*chart|schematic|sketch|drawing|illustration)\b/i.test(refQuery)
+          ? refQuery
+          : `${refQuery} diagram`;
+        const first = await searchImages(refQ, [], { settings: deps.settings });
+        reference = first.images[0] ?? null;
+        if (!reference) {
+          const fallback = await searchImages(refQuery, [], { settings: deps.settings });
+          reference = fallback.images[0] ?? null;
+        }
+      } catch {
+        reference = null;
+      }
+      let strokes: Stroke[] = [];
+      try {
+        strokes = await drawingStrokes(deps.settings, subject, reference?.url);
+      } catch {
+        strokes = fallbackStrokes(subject);
+      }
+      if (!strokes.length) strokes = fallbackStrokes(subject);
+      const title = `ROOKI - ${subject}`;
+      const painted = deps.paintDiagram
+        ? await deps.paintDiagram({ title, ref: reference?.url, strokes })
+        : { ok: false, error: "diagram painter unavailable" };
+      const data = {
+        subject,
+        title,
+        strokes,
+        reference,
+        drawn: painted.drawn ?? strokes.length,
+        imageDataUrl: painted.imageDataUrl,
+        siteUrl: painted.siteUrl,
+      };
+      if (!painted.ok || !painted.imageDataUrl) {
+        return { ok: false, error: painted.error || "could not paint diagram", data, summary: `Could not paint ${subject}.` };
+      }
+      return {
+        ok: true,
+        verified: true,
+        data,
+        summary: `Drew ${subject} with ${strokes.length} strokes${reference ? " from a reference image" : ""}.`,
+      };
+    },
+    render: (d) => {
+      const r = d as { subject?: string; drawn?: number };
+      return `diagram: ${r.subject ?? ""} — ${r.drawn ?? 0} strokes`;
     },
   },
 ];
@@ -1885,7 +2040,7 @@ const uiTools: ToolDef[] = [
       let imgs: Awaited<ReturnType<typeof searchImages>>["images"] = [];
       let links: Awaited<ReturnType<typeof searchImages>>["links"] = [];
       try {
-        const res = await searchImages(q, sourceUrls, websiteOnly ? { officialOnly: true } : {});
+        const res = await searchImages(q, sourceUrls, { ...(websiteOnly ? { officialOnly: true } : {}), settings: deps.settings });
         imgs = res.images;
         links = res.links;
       } catch {

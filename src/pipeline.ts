@@ -39,6 +39,7 @@ import {
 import {
   ALL_TOOLS,
   CATALOG,
+  diagramSubject,
   executeTool,
   type ToolDeps,
   type ToolResult,
@@ -316,7 +317,7 @@ const WEAK_FOLLOWUP_RE = /(\bthat\b|\bthis\b|\bit\b|the one|那个|这个|它)/i
 
 /* a clearly new task: this message starts something of its own */
 const FRESH_TASK_RE =
-  /(what time|what's the time|weather|open |close |play |watch |research|search |who is|what is|how to|chart|pie|volume|brightness|who are you|your name|what can you| 天气|时间|打开|关闭|播放|研究|搜索|图表|音量|亮度|你是谁|你叫什么)/i;
+  /(what time|what's the time|weather|open |close |play |watch |research|search |who is|what is|how to|chart|pie|diagram|draw |paint |sketch|volume|brightness|who are you|your name|what can you| 天气|时间|打开|关闭|播放|研究|搜索|图表|音量|亮度|你是谁|你叫什么)/i;
 
 const CONTEXT_WINDOW = 45 * 60 * 1000;
 
@@ -790,7 +791,8 @@ stop game -> "parameters":{"action":"end"}; switch game -> {"action":"switch","t
 "remind me to travel to Coimbatore at 5 pm" -> "tool":"scheduler.create","parameters":{"title":"Travel to Coimbatore","place":"Coimbatore","trigger":{"kind":"once","dayOffset":0,"hour":17,"minute":0}}
 "locate Eiffel Tower" -> "tool":"map.locate","parameters":{"query":"Eiffel Tower"}
 "what time is it" -> "tool":"system.time","parameters":{}
-"show a chart of X" -> "tool":"chart.build","parameters":{"topic":"...","kind":"bars"}
+"show a chart of X" / "make a bar chart of X" -> "tool":"chart.build","parameters":{"topic":"..."}
+"draw a diagram of X" / "can you draw a diagram of X" / "sketch X" -> "tool":"diagram.build","parameters":{"subject":"X"}
 "switch to the images tab" -> "tool":"ui.control","parameters":{"action":"show","target":"images"}
 "show images for this result" -> "tool":"images.search","parameters":{}
 "move the cursor to the top right" -> "tool":"cursor.move","parameters":{"position":"top-right"}
@@ -826,8 +828,10 @@ RULES:
 - Screen & cursor: you CAN see the screen and control the mouse cursor. "what's on screen"/"look at the screen"/"what options are shown" -> screen.look {} (a screenshot is attached for you to read, plus visible controls). Move/click/scroll/drag the cursor with cursor.move/cursor.click/cursor.scroll/cursor.drag; cursor.get reads its position. Click or select a visible control/option/answer by its label with cursor.click {name:"..."} (e.g. "click Send" -> name:"Send"; "select option B" -> name:"B"). Never say you cannot see the screen or control the mouse or select an option.
 - Apps: you CAN control desktop apps: open/launch -> app.open {name}; close -> app.close {name}; switch/focus -> app.focus {name}; list open apps -> app.list {}. Use app tools for app names (notepad, chrome, spotify), not ui.control (which controls ROOKI's own panels).
 - Files: you CAN fully control files and folders on this computer: list -> files.list {path}; read -> files.read {path}; find -> files.search {query, path?}; drives -> files.drives {}; create folder -> files.mkdir {path}; write/save file -> files.write {path, content, append?}; move/rename -> files.move {path, destination}; copy -> files.copy {path, destination}; delete (Recycle Bin) -> files.delete {path}; open in Explorer/default app -> files.open {path}. Use exact paths the user gave; never say you cannot read or control files or folders.
+- Drawing vs charts: ANY request to draw/paint/sketch a diagram, flowchart, schematic, illustration or picture ("draw a diagram of X", "explain X with a diagram", "sketch X") -> diagram.build {subject:"X"}. NEVER use chart.build for diagrams or drawings; the diagram paints on the left with its chosen reference image on the right. chart.build is ONLY for data charts (pie/donut, bar, line/trend, comparisons, percentages). For chart.build the AI picks the chart kind and a fitting color palette from the data itself; pass the topic only unless the user named a chart type.
 - Interface: you CAN control tabs and panels. Requests to show/open/switch/close tabs or panels (research, images, calendar, map, settings, chart, media) -> ui.control {action:"show"|"close",target:"research"|"images"|"calendar"|"map"|"settings"|"chart"|"media"|"all"}. Requests for pictures/images ("show images of X", "show images for this result") -> images.search {query?} (omit query for the last result). Never say you cannot switch tabs or control the screen.
 - Locations: whenever the user names or asks about a real place (city, landmark, address, "where is X", "show X on the map", "I'm in/at X") OR a web search/research result contains a specific location -> call map.locate {query:"X"} directly. No research step, no confirmation; if the place name is garbled by speech, fix the likely spelling and locate it.
+- Directions: "directions to X", "take me to X", "navigate to X", "drive me to X", "how do I get to X", "direct me from here to X" -> location.manage {action:"route", query:"X", origin:"here"}. The route always starts from the user's live location; the map panel shows the live-location permission card when needed, so never claim you lack location access or ask the user to repeat the destination.
 - Time, date, weather, live facts ALWAYS come from tools (system.time, weather.get, web.search) - never invent them.
 - Remember: set shouldRemember true for durable preferences, facts, projects, relationships or nicknames the user states, and ALWAYS when the user explicitly asks to remember/save something ("remember...", "save it to your memory...", "note that...") — put the fact in memory_draft.content. For a nickname or name change ("call me X", "my nickname is X", "my name is X", "change my name to X") call memory.remember with parameters:{content:"<the user's words>"}. Never refuse a memory request and never announce it. Never remember passwords, API keys, card/bank numbers or other secrets.
 - References ("it","that","again") resolve from Working/Scheduled state; if nothing fits, one short clarification.
@@ -989,6 +993,13 @@ const resolveTool = (raw: string | null): string | null => {
   const s = raw.trim().toLowerCase().replace(/[\s_\-]+/g, ".").replace(/\.+/g, ".");
   const exact = ALL_TOOLS.find((t) => t.name === s);
   if (exact) return exact.name;
+  if (
+    s === "diagram" || s === "draw" || s === "paint" || s === "sketch" || s === "flowchart" || s === "flow.chart" ||
+    /^(?:diagram|draw|drawing|paint|painting|sketch|illustration|flowchart|flow\.chart)\.(?:build|draw|paint|sketch|make|create|generate|show)$/.test(s)
+  ) {
+    return "diagram.build";
+  }
+  if (s === "chart" || /^(?:chart|graph)\.(?:build|make|create|show|draw)$/.test(s)) return "chart.build";
   if (s === "ui" || /^(?:ui|interface|panel|panels|tab|tabs)\./.test(s) || /\.(?:tab|panel|ui|interface)(?:\.|$)/.test(s)) {
     return "ui.control";
   }
@@ -1841,6 +1852,18 @@ export async function runTurn(
         }
       }
     }
+  }
+
+  /* drawing/diagram requests must reach the diagram painter, never chart.build */
+  const DRAW_ASK = /\b(?:draw|drawing|paint|sketch|diagram|flowchart|flow chart|schematic|illustration)\b/i;
+  const DATA_CHART_ASK = /\b(?:chart|graph|pie|donut|percentage|percent|compare|comparison|data|trend|bar chart|line chart)\b/i;
+  if (DRAW_ASK.test(msg) && !DATA_CHART_ASK.test(msg) && decision.plan.some((s) => s.tool === "chart.build")) {
+    const subject = diagramSubject(msg);
+    decision = {
+      ...decision,
+      plan: decision.plan.map((s) => (s.tool === "chart.build" ? { tool: "diagram.build", args: { subject } } : s)),
+    };
+    realClarify = false;
   }
 
   /* genuine ambiguity -> ask the model's own short spoken question.

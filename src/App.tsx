@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import Background from "./Background";
 import VoiceCore from "./VoiceCore";
-import { ResearchPanel, DataPanel, ImagePanel, type LogEntry, type ResearchView } from "./Panels";
+import { ResearchPanel, DataPanel, ImagePanel, type LogEntry, type ResearchView, type DiagramView } from "./Panels";
 import { ChatPanel } from "./Chat";
 import {
   audio,
@@ -17,6 +17,9 @@ import {
   stopSpeaking,
   isSpeaking,
   isTranscriptionQuiet,
+  quietRemaining,
+  isMicLive,
+  isRecording,
   looksLikeSpokenEcho,
   STATE_COLORS,
   type VoiceState,
@@ -39,6 +42,7 @@ import {
   openPayload,
   mapPayload,
   parseLocatePhrase,
+  parseRoutePhrase,
   bi,
   type Bi,
   type ChartData,
@@ -120,7 +124,6 @@ import {
   isGoalConfirm,
   isGoalCancel,
   runGoal,
-  drawGoal,
   decideGoal,
   cancelGoal,
   rememberGoalState,
@@ -130,6 +133,7 @@ import {
   type GoalAction,
   type GoalStep,
   type GoalOutcome,
+  type PaintResult,
 } from "./goal";
 import {
   parseImagePhrase,
@@ -142,6 +146,31 @@ import {
 } from "./uiControl";
 
 const loc = (b: Bi, lang: Lang) => b[lang];
+
+/* real painting through the local agent bridge (ROOKI Paint page) */
+async function paintDiagramViaAgent(payload: {
+  title: string;
+  ref?: string;
+  strokes: { color: string; width: number; points: number[][] }[];
+}): Promise<PaintResult> {
+  const body = JSON.stringify(payload);
+  const q = new URLSearchParams();
+  q.set("title", payload.title);
+  if (payload.ref) q.set("ref", payload.ref);
+  const siteUrl = `http://127.0.0.1:8766/paint?${q.toString()}`;
+  for (const url of ["/agent/paint/draw", "http://127.0.0.1:8766/paint/draw"]) {
+    try {
+      const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body });
+      if (r.ok) {
+        const data = (await r.json()) as { ok: boolean; drawn?: number; imageDataUrl?: string; error?: string };
+        return { ...data, siteUrl };
+      }
+    } catch {
+      /* try the next endpoint */
+    }
+  }
+  return { ok: false, error: "agent bridge offline" };
+}
 
 export default function App() {
   /* the Electron splash already ran the real boot checks and hands off with ?booted=1 */
@@ -177,6 +206,8 @@ export default function App() {
   const [imagesLoading, setImagesLoading] = useState(false);
   const [stackTab, setStackTab] = useState<"research" | "images" | "sched" | "map">("research");
   const [dataOpen, setDataOpen] = useState(false);
+  const [diagram, setDiagram] = useState<DiagramView | null>(null);
+  const [diagramOpen, setDiagramOpen] = useState(false);
   const [chart, setChart] = useState<ChartData | null>(null);
   const [media, setMedia] = useState<MediaItem | null>(null);
   const [mediaOpen, setMediaOpen] = useState(false);
@@ -268,8 +299,8 @@ export default function App() {
   const pushMsg = (m: Omit<Message, "id">) =>
     setMessages((prev) => [...prev, { ...m, id: ++msgId }]);
 
-  /* floating mini mode shows exactly one exchange (last user + last reply);
-     no-op in a plain browser */
+  /* feeds the minimized card's conversation history (main keeps recent turns,
+     floater renders them scrollable); no-op in a plain browser */
   const floatConversation = (user: string, rooki: string, state?: string) => {
     window.rookiDesktop?.conversation({ user, rooki, state });
   };
@@ -712,12 +743,12 @@ export default function App() {
   /* ---------------- voice handling (always-on) ---------------- */
 
   /* one cap timer per utterance; stale caps from earlier turns are cleared */
-  const armCap = () => {
+  const armCap = (delay = 15000) => {
     clearCap();
     capTimerRef.current = window.setTimeout(() => {
       capTimerRef.current = null;
       if (phaseRef.current === "listening" && micOnRef.current) void transcribeUtterance();
-    }, 15000);
+    }, delay);
   };
 
   const resumeListening = () => {
@@ -726,16 +757,38 @@ export default function App() {
       return;
     }
     clearCap();
+    if (!isMicLive()) {
+      /* real state: the stream died, so never show "listening" — reacquire it */
+      setPhaseBoth("idle");
+      startMic(getInputDeviceId() ?? undefined).then((r) => {
+        if (!r.ok || !micOnRef.current || phaseRef.current !== "idle") return;
+        resetRecord();
+        startRecord();
+        if (!isRecording()) return;
+        setPhaseBoth("listening");
+        armCap();
+      });
+      return;
+    }
     resetRecord(); /* drop speech captured while ROOKI was talking */
     startRecord();
+    if (!isRecording()) {
+      setPhaseBoth("idle");
+      return;
+    }
     setPhaseBoth("listening");
     armCap();
   };
 
   const transcribeUtterance = async () => {
     if (transcribingRef.current || phaseRef.current !== "listening") return;
-    if (isSpeaking() || isTranscriptionQuiet()) {
-      armCap(); /* own speech/alarm still audible - check again later */
+    if (isSpeaking()) {
+      armCap(); /* own speech still audible - check again later */
+      return;
+    }
+    const q = quietRemaining();
+    if (q > 0) {
+      armCap(q + 80); /* short echo tail - recheck right after it, not 15s later */
       return;
     }
     transcribingRef.current = true;
@@ -761,11 +814,8 @@ export default function App() {
         later(() => {
           if (!sttPendingRef.current) return; /* already submitted manually */
           sttPendingRef.current = false;
-          if (phaseRef.current === "thinking") {
-            setPhaseBoth("listening");
-            armCap();
-          }
           send(text);
+          if (phaseRef.current === "thinking" && !turnRef.current && !busyRef.current) resumeListening();
         }, 350);
       } else {
         stayThinking = false;
@@ -926,9 +976,10 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
     let speechSince = 0;
     let silenceSince = 0;
     const iv = setInterval(() => {
-      if (isTranscriptionQuiet() || isSpeaking()) {
-        /* ROOKI's own speech (reply, queued reminder, alarm tail) is audible -
-           don't let the mic turn it into a user utterance */
+      if (isSpeaking()) {
+        /* ROOKI's own reply is audible - don't let the mic turn it into a user utterance.
+           The short post-speech echo tail is handled at transcription time instead of
+           muting the mic here, so the user's next sentence is heard immediately. */
         speechSince = 0;
         silenceSince = 0;
         silentSinceRef.current = 0;
@@ -1020,10 +1071,13 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
       const s = phaseRef.current;
       if (s !== "idle" && s !== "completed") return;
       if (isSpeaking()) return;
-      resetRecord();
-      startRecord();
-      setPhaseBoth("listening");
-      armCap();
+      if (!isMicLive()) {
+        startMic(getInputDeviceId() ?? undefined).then((r) => {
+          if (r.ok && micOnRef.current) resumeListening();
+        });
+        return;
+      }
+      resumeListening();
     }, 2500);
     return () => clearInterval(iv);
   }, []);
@@ -1145,7 +1199,8 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
     setImageQuery(topicText);
     searchImages(
       topicText,
-      res.sources.map((s) => s.url).filter((u): u is string => !!u)
+      res.sources.map((s) => s.url).filter((u): u is string => !!u),
+      { settings }
     )
       .then(({ images: imgs, links }) => {
         if (seq !== researchSeqRef.current) return;
@@ -1481,11 +1536,26 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
   /* AI path: one orchestrator — understand → execute plan → synthesize.
      runTurn does the routing via the capability registry; the app is the
      executor (deps). Deterministic fallback only when the LLM is absent. */
+  const showDiagram = (data: DiagramView) => {
+    setDiagram(data);
+    setDiagramOpen(true);
+    setDataOpen(false);
+    /* right-side panel shows the reference image the AI chose */
+    if (data.reference?.url) {
+      window.dispatchEvent(
+        new CustomEvent("rooki-images", {
+          detail: { action: "set", images: [data.reference], links: [], query: `${data.subject} reference` },
+        })
+      );
+    }
+  };
+
   const aiTurn = async (raw: string, lang: Lang, seq: number) => {
     const t0 = performance.now();
     const deps = {
       lang,
       settings,
+      paintDiagram: paintDiagramViaAgent,
       performOpen: (kind: "youtube" | "music", q: string, l: Lang) => performOpen(kind, q, l),
       startResearch: (r: string, l: Lang, followUp: boolean, silent: boolean, mode?: ResearchMode) => startResearch(r, l, followUp, silent, mode),
       stopAll: (l: Lang) => stopAll(l),
@@ -1537,6 +1607,7 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
     const chartRun = runs.find((r) => r.tool === "chart.build");
     if (chartRun?.ok && chartRun.data) {
       setChart(chartRun.data as ChartData);
+      setDiagramOpen(false);
       setDataOpen(true);
     }
 
@@ -1545,9 +1616,14 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
     const mediaRun = runs.find((r) => r.tool === "music.play" || r.tool === "video.play");
     if (mediaRun?.ok && mediaRun.data) {
       setMedia(mediaRun.data as MediaItem);
+      setDiagramOpen(false);
       setMediaOpen(true);
       setDataOpen(true);
     }
+
+    /* diagram request -> left panel shows the painted diagram, right shows its reference */
+    const diagramRun = runs.find((r) => r.tool === "diagram.build");
+    if (diagramRun?.ok && diagramRun.data) showDiagram(diagramRun.data as DiagramView);
 
     /* attach research sources/stats to the message when this turn researched */
     let extra: Partial<Omit<Message, "id" | "text" | "role">> = {};
@@ -1638,6 +1714,7 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
   const makeDeps = (raw: string, lang: Lang): ToolDeps => ({
     lang,
     settings,
+    paintDiagram: paintDiagramViaAgent,
     performOpen: (kind, q, l) => performOpen(kind, q, l),
     startResearch: (r, l, followUp, silent, mode) => startResearch(r, l, followUp, silent, mode),
     stopAll: (l) => stopAll(l),
@@ -1805,58 +1882,13 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
         run: async () => {
           const io = makeGoalIO(raw, lang);
           if (goalCmd.kind === "draw") {
-            const drawIO = {
-              onEvent: io.onEvent,
-              findReference: async (subject: string) => {
-                const first = await searchImages(`${subject} drawing`);
-                if (first.images[0]) return first.images[0];
-                const fallback = await searchImages(subject);
-                return fallback.images[0] ?? null;
-              },
-              paint: async (payload: {
-                title: string;
-                ref?: string;
-                strokes: { color: string; width: number; points: number[][] }[];
-              }) => {
-                const body = JSON.stringify(payload);
-                const q = new URLSearchParams();
-                q.set("title", payload.title);
-                if (payload.ref) q.set("ref", payload.ref);
-                const siteUrl = `http://127.0.0.1:8766/paint?${q.toString()}`;
-                for (const url of ["/agent/paint/draw", "http://127.0.0.1:8766/paint/draw"]) {
-                  try {
-                    const r = await fetch(url, {
-                      method: "POST",
-                      headers: { "Content-Type": "application/json" },
-                      body,
-                    });
-                    if (r.ok) {
-                      const data = (await r.json()) as { ok: boolean; drawn?: number; imageDataUrl?: string; error?: string };
-                      return { ...data, siteUrl };
-                    }
-                  } catch {
-                    /* try the next endpoint */
-                  }
-                }
-                return { ok: false, error: "agent bridge offline" };
-              },
-            };
-            const out = await drawGoal(goalCmd.goal, settings, drawIO);
-            if (out.ok && out.result?.imageDataUrl) {
-              const img: ImageRef = {
-                url: out.result.imageDataUrl,
-                thumb: out.result.imageDataUrl,
-                title: `Drawing of ${goalCmd.goal}`,
-                source: out.result.siteUrl,
-                pageTitle: "ROOKI Paint",
-              };
-              window.dispatchEvent(
-                new CustomEvent("rooki-images", {
-                  detail: { action: "set", images: [img], links: [], query: `drawing of ${goalCmd.goal}` },
-                })
-              );
+            const r = await executeTool(toolByName("diagram.build") as ToolDef, { subject: goalCmd.goal }, makeDeps(raw, lang));
+            if (r.ok && r.data) {
+              showDiagram(r.data as DiagramView);
+              quickReply(r.summary || `Drew ${goalCmd.goal}.`);
+            } else {
+              quickReply(r.error ? `Couldn't draw that: ${r.error}` : "Couldn't draw that.");
             }
-            quickReply(out.summary);
             return;
           }
           const session: GoalSession = {
@@ -1959,7 +1991,27 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
       };
     }
 
-    /* direct locate: "locate X", "where is X", "show X on the map", "I'm in X" —
+    /* direct directions: route from the user's live location and ask permission
+       in the map panel */
+    const routeQuery = parseRoutePhrase(raw);
+    if (routeQuery) {
+      return {
+        run: async () => {
+          const r = await executeTool(
+            toolByName("location.manage") as ToolDef,
+            { action: "route", query: routeQuery, origin: "here" },
+            deps()
+          );
+          quickReply(
+            r.ok
+              ? r.summary || `Directions to ${routeQuery} — allow live location in the map to route from here.`
+              : r.error || `I couldn't find "${routeQuery}" on the map.`
+          );
+        },
+      };
+    }
+
+    /* direct locate: "locate X", "where is X", "show X on the map", "I'm in X" -
        geocode and open the map now, no LLM/research wait */
     const locateQuery = parseLocatePhrase(raw);
     if (locateQuery) {
@@ -2407,11 +2459,14 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
         <DataPanel
           open={dataOpen}
           chart={chart}
+          diagram={diagram}
+          diagramOpen={diagramOpen}
           media={media}
           mediaOpen={mediaOpen}
           lang={langRef.current}
           onClose={() => {
             setDataOpen(false);
+            setDiagramOpen(false);
             setMediaOpen(false);
           }}
         />

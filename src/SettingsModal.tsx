@@ -38,7 +38,14 @@ export default function SettingsModal({ open, settings, onChange, onClose, onCle
   const [notes, setNotes] = useState<Partial<Record<ProviderId, string>>>({});
   const [inputDevices, setInputDevices] = useState<MediaDeviceInfo[]>([]);
   const [outputDevices, setOutputDevices] = useState<MediaDeviceInfo[]>([]);
+  const [section, setSection] = useState<"general" | "audio" | "ai" | "desktop">("general");
   const isDesktop = typeof window !== "undefined" && !!window.rookiDesktop;
+  const sections: { id: "general" | "audio" | "ai" | "desktop"; label: string; sub: string }[] = [
+    { id: "general", label: "General", sub: "Name & memory" },
+    { id: "audio", label: "Audio", sub: "Mic & speaker" },
+    { id: "ai", label: "AI Model", sub: "Providers & keys" },
+    ...(isDesktop ? [{ id: "desktop" as const, label: "Desktop", sub: "Window & card" }] : []),
+  ];
 
   const refreshDevices = useCallback(async () => {
     const [inputs, outputs] = await Promise.all([
@@ -123,6 +130,8 @@ export default function SettingsModal({ open, settings, onChange, onClose, onCle
     setTesting(null);
   };
 
+  const activeId = activeProviderId(settings);
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal settings-modal" onClick={(e) => e.stopPropagation()}>
@@ -138,213 +147,255 @@ export default function SettingsModal({ open, settings, onChange, onClose, onCle
           </button>
         </div>
 
-        <div className="modal-body">
-          <div className="set-group">
-            <span className="set-group-title">Identity</span>
-            <label className="set-field">
-              <span>Assistant name</span>
-              <input
-                type="text"
-                value={settings.assistantName}
-                onChange={(e) => onChange({ ...settings, assistantName: e.target.value })}
-              />
-            </label>
-            <label className="set-field">
-              <span>Master name</span>
-              <input
-                type="text"
-                value={settings.masterName}
-                onChange={(e) => onChange({ ...settings, masterName: e.target.value })}
-              />
-            </label>
-          </div>
-
-          <div className="set-group">
-            <span className="set-group-title">Memory</span>
-            <label className="set-row">
-              <span>Keep memory on</span>
-              <input
-                type="checkbox"
-                checked={settings.memoryOn}
-                onChange={(e) => onChange({ ...settings, memoryOn: e.target.checked })}
-              />
-            </label>
-            <button className="set-btn danger" onClick={onClearMemory}>
-              Clear memory
-            </button>
-          </div>
-
-          <div className="set-group">
-            <span className="set-group-title">Audio</span>
-            <label className="set-field">
-              <span>Input Device</span>
-              <select
-                value={settings.audioInputDeviceId || ""}
-                onChange={(e) => {
-                  const deviceId = e.target.value || null;
-                  onChange({ ...settings, audioInputDeviceId: deviceId ?? undefined });
-                  setInputDeviceId(deviceId);
-                }}
+        <div className="settings-layout">
+          <nav className="settings-nav" aria-label="settings sections">
+            {sections.map((s) => (
+              <button
+                key={s.id}
+                className={`settings-nav-btn${section === s.id ? " on" : ""}`}
+                onClick={() => setSection(s.id)}
               >
-                <option value="">Default</option>
-                {inputDevices.map((d) => (
-                  <option key={d.deviceId} value={d.deviceId}>
-                    {d.label || `Microphone ${inputDevices.indexOf(d) + 1}`}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="set-field">
-              <span>Output Device</span>
-              <select
-                value={settings.audioOutputDeviceId || ""}
-                disabled={!isOutputDeviceSupported()}
-                onChange={(e) => {
-                  const deviceId = e.target.value || null;
-                  onChange({ ...settings, audioOutputDeviceId: deviceId ?? undefined });
-                  setOutputDeviceId(deviceId);
-                }}
-              >
-                <option value="">Default</option>
-                {outputDevices.map((d) => (
-                  <option key={d.deviceId} value={d.deviceId}>
-                    {d.label || `Speaker ${outputDevices.indexOf(d) + 1}`}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {!isOutputDeviceSupported() && (
-              <p className="set-hint">
-                Output device selection isn't supported by this browser.
-              </p>
-            )}
-          </div>
-
-          {isDesktop && (
-            <div className="set-group">
-              <span className="set-group-title">Minimized card</span>
-              <div className="set-row">
-                <span>Minimize myself</span>
-                <button className="set-btn" onClick={() => window.rookiDesktop!.windowMode("minimized")}>
-                  Minimize to card
-                </button>
-              </div>
-              <p className="set-hint">
-                Tucks ROOKI into a compact always-on-top card with live status rings and a
-                Maximize button. Opening an external app minimizes to the card automatically.
-              </p>
+                <span className="settings-nav-label">{s.label}</span>
+                <small>{s.sub}</small>
+              </button>
+            ))}
+            <div className="settings-nav-status">
+              <i className={`status-dot${anyProviderConfigured(settings) ? "" : " off"}`} />
+              <span>
+                {activeId
+                  ? `${PROVIDER_INFO[activeId].name} · ${settings.providers[activeId].model || effectiveModel(settings, activeId)}`
+                  : "No model configured"}
+              </span>
             </div>
-          )}
+          </nav>
 
-          <div className="set-group">
-            <span className="set-group-title">AI model</span>
-            <p className="set-hint">
-              ROOKI answers with the selected model. If it is unreachable, it falls back to the other
-              connected models. Keys stay in this browser and never appear in logs.
-            </p>
-            <label className="set-field">
-              <span>Active model</span>
-              <select
-                value={activeProviderId(settings) ?? ""}
-                onChange={(e) =>
-                  onChange({
-                    ...settings,
-                    activeProvider: (e.target.value || undefined) as ProviderId | undefined,
-                  })
-                }
-              >
-                {PROVIDER_ORDER.filter((id) => providerConfigured(settings, id)).map((id) => (
-                  <option key={id} value={id}>
-                    {PROVIDER_INFO[id].name} — {effectiveModel(settings, id)}
-                  </option>
-                ))}
-                {!anyProviderConfigured(settings) && <option value="">Not configured</option>}
-              </select>
-            </label>
-            {PROVIDER_ORDER.map((id) => {
-              const info = PROVIDER_INFO[id];
-              const cfg = settings.providers[id];
-              const test = tests[id];
-              const busy = testing === id;
-              const configured = providerConfigured(settings, id);
-              const live = modelLists[id] ?? [];
-              const model = cfg.model.trim() || info.defaultModels[0];
-              return (
-                <div className="set-card" key={id}>
-                  <div className="set-row">
-                    <span>
-                      {info.name}
-                      {id === "ollama" && <span className="set-tag">local</span>}
-                    </span>
-                    <span className={`set-tag ${configured ? "ok" : ""}`}>
-                      {!info.requiresKey ? (configured ? "ready" : "no model") : configured ? "key set" : "no key"}
-                    </span>
-                  </div>
-                  {info.requiresKey && (
+          <div className="modal-body settings-pane">
+            {section === "general" && (
+              <>
+                <div className="set-group">
+                  <span className="set-group-title">Identity</span>
+                  <div className="set-grid">
                     <label className="set-field">
-                      <span>API key</span>
-                      <input
-                        type="password"
-                        value={cfg.key}
-                        placeholder="paste your key here"
-                        onChange={(e) => setProvider(id, { key: e.target.value })}
-                      />
-                    </label>
-                  )}
-                  <label className="set-field">
-                    <span>{info.requiresKey ? "Base URL (optional)" : "Server URL"}</span>
-                    <input
-                      type="text"
-                      value={cfg.baseUrl ?? ""}
-                      placeholder={info.baseUrl}
-                      onChange={(e) => setProvider(id, { baseUrl: e.target.value })}
-                    />
-                  </label>
-                  <label className="set-field">
-                    <span>Model</span>
-                    {live.length > 0 ? (
-                      <select value={model} onChange={(e) => setProvider(id, { model: e.target.value })}>
-                        {!live.includes(model) && <option value={model}>{model} (not running)</option>}
-                        {live.map((m) => (
-                          <option key={m} value={m}>
-                            {m}
-                          </option>
-                        ))}
-                      </select>
-                    ) : (
+                      <span>Assistant name</span>
                       <input
                         type="text"
-                        value={cfg.model}
-                        placeholder={info.defaultModels[0]}
-                        onChange={(e) => setProvider(id, { model: e.target.value })}
+                        value={settings.assistantName}
+                        onChange={(e) => onChange({ ...settings, assistantName: e.target.value })}
                       />
-                    )}
+                    </label>
+                    <label className="set-field">
+                      <span>Master name</span>
+                      <input
+                        type="text"
+                        value={settings.masterName}
+                        onChange={(e) => onChange({ ...settings, masterName: e.target.value })}
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                <div className="set-group">
+                  <span className="set-group-title">Memory</span>
+                  <label className="set-row set-toggle">
+                    <span>
+                      Keep memory on
+                      <small>Remember facts, preferences and past conversations.</small>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={settings.memoryOn}
+                      onChange={(e) => onChange({ ...settings, memoryOn: e.target.checked })}
+                    />
                   </label>
-                  {id === "ollama" && (
-                    <p className="set-hint">Local Ollama server — no API key needed. Install a model and it appears here.</p>
-                  )}
-                  <button className="set-btn" disabled={busy || testing === "all" || !configured} onClick={() => runTest(id)}>
-                    {busy ? "Testing…" : "Test connection"}
+                  <button className="set-btn danger" onClick={onClearMemory}>
+                    Clear memory
                   </button>
-                  {test && (
-                    <p className={`set-hint ${test.ok ? "ok" : "err"}`}>
-                      {test.ok
-                        ? `CONNECTED — ${test.name} · ${test.model} · ${test.latencyMs}ms`
-                        : `FAILED — ${test.name}: ${test.error?.message ?? "unknown error"}`}
+                </div>
+              </>
+            )}
+
+            {section === "audio" && (
+              <div className="set-group">
+                <span className="set-group-title">Audio devices</span>
+                <label className="set-field">
+                  <span>Input device</span>
+                  <select
+                    value={settings.audioInputDeviceId || ""}
+                    onChange={(e) => {
+                      const deviceId = e.target.value || null;
+                      onChange({ ...settings, audioInputDeviceId: deviceId ?? undefined });
+                      setInputDeviceId(deviceId);
+                    }}
+                  >
+                    <option value="">Default</option>
+                    {inputDevices.map((d) => (
+                      <option key={d.deviceId} value={d.deviceId}>
+                        {d.label || `Microphone ${inputDevices.indexOf(d) + 1}`}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="set-field">
+                  <span>Output device</span>
+                  <select
+                    value={settings.audioOutputDeviceId || ""}
+                    disabled={!isOutputDeviceSupported()}
+                    onChange={(e) => {
+                      const deviceId = e.target.value || null;
+                      onChange({ ...settings, audioOutputDeviceId: deviceId ?? undefined });
+                      setOutputDeviceId(deviceId);
+                    }}
+                  >
+                    <option value="">Default</option>
+                    {outputDevices.map((d) => (
+                      <option key={d.deviceId} value={d.deviceId}>
+                        {d.label || `Speaker ${outputDevices.indexOf(d) + 1}`}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {!isOutputDeviceSupported() && (
+                  <p className="set-hint">Output device selection isn't supported by this browser.</p>
+                )}
+              </div>
+            )}
+
+            {section === "desktop" && isDesktop && (
+              <div className="set-group">
+                <span className="set-group-title">Minimized card</span>
+                <div className="set-row">
+                  <span>Minimize myself</span>
+                  <button className="set-btn" onClick={() => window.rookiDesktop!.windowMode("minimized")}>
+                    Minimize to card
+                  </button>
+                </div>
+                <p className="set-hint">
+                  Tucks ROOKI into a compact always-on-top card with live status rings and a Maximize
+                  button. Opening an external app minimizes to the card automatically.
+                </p>
+              </div>
+            )}
+
+            {section === "ai" && (
+              <>
+                <div className="set-group">
+                  <span className="set-group-title">Active model</span>
+                  <p className="set-hint">
+                    ROOKI answers with the selected model. If it is unreachable, it falls back to the other
+                    connected models. Keys stay in this browser and never appear in logs.
+                  </p>
+                  <label className="set-field">
+                    <span>Active model</span>
+                    <select
+                      value={activeProviderId(settings) ?? ""}
+                      onChange={(e) =>
+                        onChange({
+                          ...settings,
+                          activeProvider: (e.target.value || undefined) as ProviderId | undefined,
+                        })
+                      }
+                    >
+                      {PROVIDER_ORDER.filter((id) => providerConfigured(settings, id)).map((id) => (
+                        <option key={id} value={id}>
+                          {PROVIDER_INFO[id].name} — {effectiveModel(settings, id)}
+                        </option>
+                      ))}
+                      {!anyProviderConfigured(settings) && <option value="">Not configured</option>}
+                    </select>
+                  </label>
+                </div>
+
+                <div className="set-providers">
+                  {PROVIDER_ORDER.map((id) => {
+                    const info = PROVIDER_INFO[id];
+                    const cfg = settings.providers[id];
+                    const test = tests[id];
+                    const busy = testing === id;
+                    const configured = providerConfigured(settings, id);
+                    const live = modelLists[id] ?? [];
+                    const model = cfg.model.trim() || info.defaultModels[0];
+                    return (
+                      <div className={`set-card${configured ? " ok" : ""}`} key={id}>
+                        <div className="set-row set-card-head">
+                          <span>
+                            {info.name}
+                            {id === "ollama" && <span className="set-tag">local</span>}
+                          </span>
+                          <span className={`set-tag ${configured ? "ok" : ""}`}>
+                            {!info.requiresKey ? (configured ? "ready" : "no model") : configured ? "key set" : "no key"}
+                          </span>
+                        </div>
+                        {info.requiresKey && (
+                          <label className="set-field">
+                            <span>API key</span>
+                            <input
+                              type="password"
+                              value={cfg.key}
+                              placeholder="paste your key here"
+                              onChange={(e) => setProvider(id, { key: e.target.value })}
+                            />
+                          </label>
+                        )}
+                        <label className="set-field">
+                          <span>{info.requiresKey ? "Base URL (optional)" : "Server URL"}</span>
+                          <input
+                            type="text"
+                            value={cfg.baseUrl ?? ""}
+                            placeholder={info.baseUrl}
+                            onChange={(e) => setProvider(id, { baseUrl: e.target.value })}
+                          />
+                        </label>
+                        <label className="set-field">
+                          <span>Model</span>
+                          {live.length > 0 ? (
+                            <select value={model} onChange={(e) => setProvider(id, { model: e.target.value })}>
+                              {!live.includes(model) && <option value={model}>{model} (not running)</option>}
+                              {live.map((m) => (
+                                <option key={m} value={m}>
+                                  {m}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <input
+                              type="text"
+                              value={cfg.model}
+                              placeholder={info.defaultModels[0]}
+                              onChange={(e) => setProvider(id, { model: e.target.value })}
+                            />
+                          )}
+                        </label>
+                        {id === "ollama" && (
+                          <p className="set-hint">Local Ollama server — no API key needed. Install a model and it appears here.</p>
+                        )}
+                        <button className="set-btn" disabled={busy || testing === "all" || !configured} onClick={() => runTest(id)}>
+                          {busy ? "Testing…" : "Test connection"}
+                        </button>
+                        {test && (
+                          <p className={`set-hint ${test.ok ? "ok" : "err"}`}>
+                            {test.ok
+                              ? `CONNECTED — ${test.name} · ${test.model} · ${test.latencyMs}ms`
+                              : `FAILED — ${test.name}: ${test.error?.message ?? "unknown error"}`}
+                          </p>
+                        )}
+                        {notes[id] && <p className="set-hint">{notes[id]}</p>}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="set-ai-foot">
+                  <button className="set-btn" disabled={testing === "all" || !anyProviderConfigured(settings)} onClick={runTestAll}>
+                    {testing === "all" ? "Testing all…" : "Test all connections"}
+                  </button>
+                  {!anyProviderConfigured(settings) && (
+                    <p className="set-hint err">
+                      No model configured — set up local Ollama or add a cloud API key above. Without one,
+                      ROOKI falls back to local-only tools and says so honestly.
                     </p>
                   )}
-                  {notes[id] && <p className="set-hint">{notes[id]}</p>}
                 </div>
-              );
-            })}
-            <button className="set-btn" disabled={testing === "all" || !anyProviderConfigured(settings)} onClick={runTestAll}>
-              {testing === "all" ? "Testing all…" : "Test all connections"}
-            </button>
-            {!anyProviderConfigured(settings) && (
-              <p className="set-hint err">
-                No model configured — set up local Ollama or add a cloud API key above. Without one, ROOKI
-                falls back to local-only tools and says so honestly.
-              </p>
+              </>
             )}
           </div>
         </div>

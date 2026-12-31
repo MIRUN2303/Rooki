@@ -116,64 +116,84 @@
     min-height: 0;
     display: flex;
     flex-direction: column;
-    align-items: flex-start;
-    gap: 5px;
-    padding: 9px 15px 0;
+    padding: 9px 12px 0;
     overflow: hidden;
-    pointer-events: none;
   }
-  .mini-you {
+  .mini-chat {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-right: 3px;
+    -webkit-app-region: no-drag;
+    pointer-events: auto;
+    user-select: text;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(139, 92, 246, 0.35) transparent;
+  }
+  .mini-chat::-webkit-scrollbar { width: 4px; }
+  .mini-chat::-webkit-scrollbar-thumb {
+    background: rgba(139, 92, 246, 0.38);
+    border-radius: 99px;
+  }
+  .mini-msg {
     display: flex;
     align-items: flex-start;
     gap: 6px;
     width: 100%;
-    font-size: 10px;
-    line-height: 1.4;
-    color: var(--ink-dim);
-  }
-  .mini-you[hidden] { display: none; }
-  .mini-you b {
-    flex: none;
-    margin-top: 1px;
-    padding: 1px 5px;
-    border-radius: 6px;
-    border: 1px solid rgba(103, 232, 249, 0.28);
-    background: rgba(103, 232, 249, 0.08);
-    font-size: 7.5px;
-    font-weight: 700;
-    letter-spacing: 0.16em;
-    color: #67e8f9;
-  }
-  .mini-you span {
-    display: -webkit-box;
-    -webkit-line-clamp: 1;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-    word-break: break-word;
-  }
-  .mini-text {
-    font-size: 14px;
-    font-weight: 400;
+    padding: 5px 7px;
+    border-radius: 9px;
+    font-size: 11px;
     line-height: 1.42;
-    letter-spacing: -0.005em;
-    color: var(--ink);
-    display: -webkit-box;
-    -webkit-line-clamp: 3;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
     word-break: break-word;
     white-space: pre-wrap;
   }
-  .mini-text.placeholder { color: rgba(196, 181, 253, 0.55); font-style: italic; }
-  .mini-text.typing::after {
-    content: "";
-    display: inline-block;
-    width: 1.5px;
-    height: 0.95em;
-    margin-left: 2px;
-    vertical-align: -0.12em;
-    background: var(--violet-soft);
-    animation: caretBlink 0.9s steps(1) infinite;
+  .mini-msg b {
+    flex: none;
+    margin-top: 1px;
+    padding: 1px 4px;
+    border-radius: 5px;
+    font-size: 6.5px;
+    font-weight: 700;
+    letter-spacing: 0.13em;
+  }
+  .mini-msg.user {
+    background: rgba(103, 232, 249, 0.06);
+    border: 1px solid rgba(103, 232, 249, 0.14);
+    color: var(--ink-dim);
+  }
+  .mini-msg.user b {
+    border: 1px solid rgba(103, 232, 249, 0.28);
+    background: rgba(103, 232, 249, 0.08);
+    color: #67e8f9;
+  }
+  .mini-msg.ai {
+    background: rgba(139, 92, 246, 0.08);
+    border: 1px solid rgba(167, 139, 250, 0.16);
+    color: var(--ink);
+  }
+  .mini-msg.ai b {
+    border: 1px solid rgba(167, 139, 250, 0.32);
+    background: rgba(139, 92, 246, 0.14);
+    color: #c4b5fd;
+  }
+  .mini-msg.ai.live {
+    border-style: dashed;
+    color: rgba(196, 181, 253, 0.72);
+    font-style: italic;
+  }
+  .mini-msg.welcome {
+    align-items: center;
+    justify-content: center;
+    flex: 1;
+    color: rgba(196, 181, 253, 0.55);
+    font-style: italic;
+    background: transparent;
+    border: none;
+    padding: 0;
   }
   @keyframes caretBlink { 50% { opacity: 0; } }
 
@@ -279,8 +299,7 @@
         </button>
       </div>
       <div class="mini-body">
-        <div class="mini-you" id="miniYou" hidden><b>YOU</b><span id="miniUser"></span></div>
-        <div class="mini-text" id="miniText">How can I help?</div>
+        <div class="mini-chat" id="miniChat" role="log" aria-live="polite"></div>
       </div>
       <div class="mini-foot">
         <div class="mini-status">
@@ -302,14 +321,11 @@
   <script>
     const $ = (s) => document.querySelector(s);
     const card = $(".minicard");
-    const miniText = $("#miniText");
-    const miniYou = $("#miniYou");
-    const miniUser = $("#miniUser");
+    const miniChat = $("#miniChat");
     const miniState = $("#miniState");
     const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-    let typeTimer = null;
-    const convo = { user: "", reply: "" };
+    let history = [];
     let phase = "idle";
 
     const STATE_LABEL = {
@@ -388,47 +404,38 @@
     }
     requestAnimationFrame(drawWave);
 
-    function clearTyping() {
-      if (typeTimer) { clearInterval(typeTimer); typeTimer = null; }
-      miniText.classList.remove("typing");
+    function makeRow(role, text, extraClass) {
+      const row = document.createElement("div");
+      row.className = "mini-msg " + role + (extraClass ? " " + extraClass : "");
+      const badge = document.createElement("b");
+      badge.textContent = role === "user" ? "YOU" : "ROOKI";
+      const body = document.createElement("span");
+      body.textContent = text;
+      row.append(badge, body);
+      return row;
     }
 
-    function typeReply(full) {
-      clearTyping();
-      miniText.classList.remove("placeholder");
-      if (reduceMotion || !full) {
-        miniText.textContent = full;
+    function renderHistory() {
+      const stick = miniChat.scrollHeight - miniChat.scrollTop - miniChat.clientHeight < 26;
+      miniChat.textContent = "";
+      if (!history.length && !(phase === "listening" || phase === "thinking" || phase === "researching")) {
+        const welcome = document.createElement("div");
+        welcome.className = "mini-msg welcome";
+        welcome.textContent = "How can I help?";
+        miniChat.appendChild(welcome);
         return;
       }
-      let i = 0;
-      miniText.textContent = "";
-      miniText.classList.add("typing");
-      const stepMs = full.length > 220 ? 10 : 18;
-      typeTimer = setInterval(() => {
-        i += 1;
-        miniText.textContent = full.slice(0, i);
-        if (i >= full.length) clearTyping();
-      }, stepMs);
-    }
-
-    function renderText() {
-      clearTyping();
-      miniYou.hidden = !convo.user;
-      miniUser.textContent = convo.user;
-      miniText.classList.remove("placeholder");
-      if (phase === "listening") {
-        miniText.textContent = "Listening…";
-        miniText.classList.add("placeholder");
-      } else if (phase === "thinking" || phase === "researching") {
-        miniText.textContent = "Thinking…";
-        miniText.classList.add("placeholder");
-      } else if (convo.reply) {
-        typeReply(convo.reply);
-      } else if (convo.user) {
-        miniText.textContent = convo.user;
-      } else {
-        miniText.textContent = "How can I help?";
-        miniText.classList.add("placeholder");
+      for (const m of history) {
+        if (!m || !m.text) continue;
+        miniChat.appendChild(makeRow(m.role === "user" ? "user" : "ai", m.text));
+      }
+      if (phase === "listening" || phase === "thinking" || phase === "researching") {
+        miniChat.appendChild(
+          makeRow("ai", phase === "listening" ? "Listening…" : "Thinking…", "live")
+        );
+      }
+      if (stick || phase === "speaking" || phase === "thinking" || phase === "researching") {
+        miniChat.scrollTop = miniChat.scrollHeight;
       }
     }
 
@@ -437,36 +444,57 @@
       phase = st;
       card.setAttribute("data-state", st);
       miniState.textContent = STATE_LABEL[st] || "READY";
-      if (st === "listening" || st === "thinking" || st === "researching") {
-        renderText();
-      } else if (st === "idle" || st === "completed" || st === "error") {
-        if (!convo.user && !convo.reply) renderText();
-      }
+      renderHistory();
     }
 
-    window.addEventListener("beforeunload", () => {
-      if (typeTimer) clearInterval(typeTimer);
-    });
+    function normalizeHistory(list) {
+      if (!Array.isArray(list)) return null;
+      return list
+        .filter((m) => m && typeof m.text === "string" && m.text.trim())
+        .map((m) => ({ role: m.role === "user" ? "user" : "ai", text: m.text }))
+        .slice(-30);
+    }
 
     function showConv(payload, maybeRooki, maybeOpts) {
       let user, rooki, opts;
       if (payload && typeof payload === "object") {
         user = payload.user;
         rooki = payload.rooki;
-        opts = { state: payload.state };
+        opts = payload;
       } else {
         user = payload;
         rooki = maybeRooki;
-        opts = maybeOpts;
+        opts = maybeOpts || {};
       }
-      if (!user && !rooki) return;
-      convo.user = user || "";
-      convo.reply = rooki || "";
+      const incoming = normalizeHistory(opts.history);
+      if (incoming) {
+        history = incoming;
+      } else {
+        const u = String(user || "").trim();
+        const r = String(rooki || "").trim();
+        if (u) {
+          const last = history[history.length - 1];
+          if (!last || last.role !== "user" || last.text !== u) history.push({ role: "user", text: u });
+        }
+        if (r) {
+          const last = history[history.length - 1];
+          if (!last || last.role !== "ai" || last.text !== r) history.push({ role: "ai", text: r });
+        }
+        if (history.length > 30) history = history.slice(-30);
+      }
       setState((opts && opts.state) || "speaking");
-      renderText();
     }
 
     window.rookiFloat.onConv(showConv);
+    if (window.rookiFloat.onHistory) {
+      window.rookiFloat.onHistory((list) => {
+        const incoming = normalizeHistory(list);
+        if (incoming) {
+          history = incoming;
+          renderHistory();
+        }
+      });
+    }
     window.rookiFloat.onState(setState);
     if (window.rookiFloat.onAudio) {
       window.rookiFloat.onAudio((v) => {
@@ -474,7 +502,11 @@
         audioLevel = Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0;
       });
     }
-    window.rookiFloat.onNotify((n) => showConv("", n && n.text ? n.text : "", { state: "notice" }));
+    window.rookiFloat.onNotify((n) => {
+      const text = n && n.text ? String(n.text) : "";
+      if (text) showConv("", text, { state: "notice" });
+    });
+    renderHistory();
     $("#miniMic").addEventListener("click", () => window.rookiFloat.restore());
     $("#miniExpand").addEventListener("click", () => window.rookiFloat.maximize());
     card.addEventListener("dblclick", () => window.rookiFloat.maximize());

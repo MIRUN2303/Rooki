@@ -266,6 +266,15 @@ export function stopListening() {
   selectedInputDeviceId = null;
 }
 
+/* real capture state — the UI must not claim "listening" when the mic or recorder is dead */
+export function isMicLive(): boolean {
+  return micRunning && !!stream && stream.getAudioTracks().some((t) => t.readyState === "live");
+}
+
+export function isRecording(): boolean {
+  return !!recorder && recorder.state === "recording";
+}
+
 export function startRecord() {
   if (!stream || recorder) return;
   chunks = [];
@@ -422,15 +431,17 @@ export function speak(
       stopEnvelope();
       setState("completed");
     }
-    /* tail guard so room echo/speaker reverb is never picked up as speech */
-    quietUntilAt = Math.max(quietUntilAt, Date.now() + 450);
+    /* short tail guard so room echo/speaker reverb is never picked up as speech */
+    quietUntilAt = Math.max(quietUntilAt, Date.now() + 250);
     onEnd?.();
   };
 
   u.onstart = () => {
     if (!liveUtterances.has(u)) return;
     setState("speaking");
-    quietUntilAt = Date.now() + 700 + text.length * (lang === "zh" ? 110 : 75);
+    /* real speech duration comes from onend/isSpeaking — a length guess here
+       kept the mic muted for seconds after ROOKI had already stopped talking */
+    quietUntilAt = Date.now() + 100;
   };
   u.onend = finish;
   u.onerror = finish;
@@ -484,6 +495,10 @@ export function stopSpeaking() {
     an utterance. */
 export function isTranscriptionQuiet() {
   return Date.now() < quietUntilAt;
+}
+
+export function quietRemaining(): number {
+  return Math.max(0, quietUntilAt - Date.now());
 }
 
 /* Alarm tone for reminders: three two-tone bursts. Keeps the mic quiet so the

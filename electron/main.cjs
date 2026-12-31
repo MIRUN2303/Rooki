@@ -122,7 +122,13 @@ function createMainWindow() {
       currentMode = "full";
       stopCardWatch();
       if (floaterWin && !floaterWin.isDestroyed()) floaterWin.hide();
+      updateAutoMinWatch();
     }
+  });
+  /* another app came over ROOKI while it is working on a task -> mini card */
+  mainWindow.on("blur", () => {
+    if (app.isQuitting || currentMode !== "full" || !isMainWorking()) return;
+    setTimeout(checkAutoMinimize, 130);
   });
   /* native titlebar minimize also lands on the compact card with Maximize */
   mainWindow.on("minimize", () => {
@@ -302,31 +308,74 @@ function createTray() {
 // Same brain, extra presentation: status tags + live text. Position persists.
 // ---------------------------------------------------------------------------
 const FLOATER_SIZES = {
-  minimized: { w: 300, h: 228 },
+  minimized: { w: 344, h: 330 },
 };
 let floaterWin = null;
 let floaterMode = "minimized";
 let currentMode = "full";
 let cardTopWatch = null;
+let mainWorkState = "idle";
+let autoMinWatch = null;
+let cardHistory = [];
+
+/* recent conversation shown in the minimized card (survives minimize/restore) */
+function pushCardHistory(user, rooki) {
+  const u = String(user || "").trim();
+  const r = String(rooki || "").trim();
+  if (u) {
+    const last = cardHistory[cardHistory.length - 1];
+    if (!last || last.role !== "user" || last.text !== u) cardHistory.push({ role: "user", text: u.slice(0, 400) });
+  }
+  if (r) {
+    const last = cardHistory[cardHistory.length - 1];
+    if (!last || last.role !== "ai" || last.text !== r) cardHistory.push({ role: "ai", text: r.slice(0, 600) });
+  }
+  if (cardHistory.length > 30) cardHistory = cardHistory.slice(-30);
+  return cardHistory;
+}
+
+function isMainWorking() {
+  return mainWorkState === "thinking" || mainWorkState === "researching" || mainWorkState === "speaking";
+}
+
+/* while ROOKI is busy, if another app takes focus/overlaps, drop into the
+   always-on-top mini card so the task stays visible over everything */
+function checkAutoMinimize() {
+  if (app.isQuitting || currentMode !== "full" || !mainWindow || mainWindow.isDestroyed()) return;
+  if (!isMainWorking() || !mainWindow.isVisible() || mainWindow.isMinimized()) return;
+  if (!mainWindow.isFocused()) setMode("minimized");
+}
+function updateAutoMinWatch() {
+  const need = !app.isQuitting && currentMode === "full" && isMainWorking() && mainWindow && !mainWindow.isDestroyed();
+  if (need && !autoMinWatch) autoMinWatch = setInterval(checkAutoMinimize, 700);
+  if (!need && autoMinWatch) {
+    clearInterval(autoMinWatch);
+    autoMinWatch = null;
+  }
+}
 
 /* the minimized card must sit above every other window/tab/app layer while a
    task runs outside ROOKI — only touch the window when something actually
    needs fixing (unconditional setAlwaysOnTop/moveTop every tick churned the
    compositor and hung the app) */
-function ensureCardOnTop() {
+function ensureCardOnTop(force = false) {
   if (currentMode !== "minimized" || !floaterWin || floaterWin.isDestroyed()) return;
   const wc = floaterWin.webContents;
   if (!wc || wc.isDestroyed()) return;
   try {
     if (!floaterWin.isVisible()) floaterWin.showInactive();
-    if (!floaterWin.isAlwaysOnTop()) floaterWin.setAlwaysOnTop(true, "screen-saver", 1);
+    if (!floaterWin.isAlwaysOnTop() || force) {
+      floaterWin.setAlwaysOnTop(true, "screen-saver", 1);
+      floaterWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+      if (force) floaterWin.moveTop();
+    }
   } catch (err) {
     console.error("[DESKTOP] card topmost check failed:", err);
   }
 }
 function startCardWatch() {
   stopCardWatch();
-  cardTopWatch = setInterval(ensureCardOnTop, 2500);
+  cardTopWatch = setInterval(() => ensureCardOnTop(false), 1000);
 }
 function stopCardWatch() {
   if (cardTopWatch) clearInterval(cardTopWatch);
@@ -414,11 +463,12 @@ function createFloater() {
     }, 80);
   });
   floaterWin.on("blur", () => {
-    if (currentMode === "minimized") setTimeout(ensureCardOnTop, 120);
+    if (currentMode === "minimized") setTimeout(() => ensureCardOnTop(true), 120);
   });
   floaterWin.loadFile(path.join(__dirname, "floater.html"));
   floaterWin.webContents.on("did-finish-load", () => {
     floaterWin.webContents.send("rooki:mode", floaterMode);
+    floaterWin.webContents.send("rooki:history", cardHistory);
   });
   /* persist position (debounced) */
   let posTimer = null;
@@ -457,6 +507,7 @@ function restoreMain() {
   if (!mainWindow.isVisible()) mainWindow.show();
   mainWindow.focus();
   currentMode = "full";
+  updateAutoMinWatch();
 }
 
 /* Windows drops maximize() issued in the same tick as restore()/show(), so
@@ -466,6 +517,7 @@ function bringMain(shouldMaximize) {
   stopCardWatch();
   if (floaterWin && !floaterWin.isDestroyed()) floaterWin.hide();
   currentMode = "full";
+  updateAutoMinWatch();
   let tries = 0;
   const apply = () => {
     if (!mainWindow || mainWindow.isDestroyed()) return false;
@@ -483,6 +535,7 @@ function bringMain(shouldMaximize) {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.focus();
     }
   }, 40);
+  updateAutoMinWatch();
 }
 
 function maximizeMain() {
@@ -509,13 +562,14 @@ function setMode(mode) {
   if (!mainWindow) return;
   if (mode === "minimized") {
     currentMode = "minimized";
+    updateAutoMinWatch();
     if (!mainWindow.isMinimized()) {
       if (!mainWindow.isVisible()) mainWindow.showInactive();
       mainWindow.minimize();
     }
     const w = createFloater();
     w.showInactive();
-    ensureCardOnTop();
+    ensureCardOnTop(true);
     startCardWatch();
     return;
   }
@@ -561,12 +615,22 @@ ipcMain.on("rooki:conversation", (event, data) => {
   const text = String(data?.rooki || "").slice(0, 400);
   const user = String(data?.user || "").slice(0, 200);
   if (!text && !user) return;
-  floaterSend("rooki:conv", { user, rooki: text, state: data?.state || "speaking" });
+  pushCardHistory(user, text);
+  floaterSend("rooki:conv", { user, rooki: text, state: data?.state || "speaking", history: cardHistory });
 });
 ipcMain.on("rooki:notification", (event, data) => {
-  floaterSend("rooki:notify", { text: String(data?.text || "").slice(0, 300) });
+  const text = String(data?.text || "").slice(0, 300);
+  if (text) {
+    pushCardHistory("", text);
+    floaterSend("rooki:history", cardHistory);
+  }
+  floaterSend("rooki:notify", { text });
 });
-ipcMain.on("rooki:state", (event, state) => floaterSend("rooki:state", state));
+ipcMain.on("rooki:state", (event, state) => {
+  mainWorkState = String(state || "idle");
+  floaterSend("rooki:state", state);
+  updateAutoMinWatch();
+});
 ipcMain.on("rooki:audio", (event, level) => {
   /* only forward while the card is actually on screen */
   if (!floaterWin || floaterWin.isDestroyed() || !floaterWin.isVisible()) return;

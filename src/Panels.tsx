@@ -618,11 +618,22 @@ if (chart.kind === "bars" && chart.bars?.length) {
   return null;
 }
 
-/* ---------------- data panel (chart OR media widget in the same container) ---------------- */
+/* ---------------- data panel (diagram OR chart OR media widget in the same container) ---------------- */
+
+export interface DiagramView {
+  subject: string;
+  title?: string;
+  imageDataUrl?: string;
+  reference?: ImageRef | null;
+  drawn?: number;
+  siteUrl?: string;
+}
 
 export function DataPanel({
   open,
   chart,
+  diagram,
+  diagramOpen,
   media,
   mediaOpen,
   lang,
@@ -630,16 +641,19 @@ export function DataPanel({
 }: {
   open: boolean;
   chart: ChartData | null;
+  diagram: DiagramView | null;
+  diagramOpen: boolean;
   media: MediaItem | null;
   mediaOpen: boolean;
   lang: Lang;
   onClose: () => void;
 }) {
-  const showMedia = mediaOpen && !!media;
-  const showChart = open && !!chart;
+  const showDiagram = diagramOpen && !!diagram?.imageDataUrl;
+  const showMedia = !showDiagram && mediaOpen && !!media;
+  const showChart = !showDiagram && !showMedia && open && !!chart;
   const dataGlow = useBentoGlow<HTMLElement>();
   return (
-    <aside ref={dataGlow} className={`panel-shell data bento-glow${showChart || showMedia ? " open" : ""}`}
+    <aside ref={dataGlow} className={`panel-shell data bento-glow${showChart || showMedia || showDiagram ? " open" : ""}`}
       style={{ display: "flex", flexDirection: "column", overflow: "hidden" }}
     >
       <div className="glass" onPointerMove={glare}
@@ -649,18 +663,22 @@ export function DataPanel({
           <header className="panel-head">
             <i
               className="status-dot"
-              style={{ ["--status-color" as string]: showMedia ? "#35e0ff" : "#8b7dff" }}
+              style={{ ["--status-color" as string]: showMedia || showDiagram ? "#35e0ff" : "#8b7dff" }}
             />
             <span className="panel-title">
-              {showMedia
-                ? media.kind === "video"
-                  ? lang === "en"
-                    ? "Video"
-                    : "视频"
-                  : lang === "en"
-                    ? "Now Playing"
-                    : "正在播放"
-                : "Data"}
+              {showDiagram
+                ? lang === "en"
+                  ? "Diagram"
+                  : "图表"
+                : showMedia
+                  ? media.kind === "video"
+                    ? lang === "en"
+                      ? "Video"
+                      : "视频"
+                    : lang === "en"
+                      ? "Now Playing"
+                      : "正在播放"
+                  : "Data"}
             </span>
             <button className="icon-btn panel-close" onClick={onClose} aria-label="close">
               <svg width="13" height="13" viewBox="0 0 12 12" fill="none">
@@ -669,7 +687,25 @@ export function DataPanel({
             </button>
           </header>
 
-          {showMedia ? (
+          {showDiagram && diagram ? (
+            <div className="panel-body diagram-body">
+              <div className="diagram-wrap">
+                <img className="diagram-img" src={diagram.imageDataUrl} alt={`Diagram of ${diagram.subject}`} />
+                <div className="diagram-meta">
+                  <span>{diagram.subject}</span>
+                  <span className="diagram-ref-note">
+                    {diagram.reference?.url
+                      ? lang === "en"
+                        ? "Reference image on the right"
+                        : "参考图见右侧"
+                      : lang === "en"
+                        ? "No reference image found"
+                        : "未找到参考图"}
+                  </span>
+                </div>
+              </div>
+            </div>
+          ) : showMedia ? (
             <div className="panel-body" style={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", padding: 0 }}>
               <MediaWidget media={media} lang={lang} />
             </div>
