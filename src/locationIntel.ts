@@ -272,50 +272,72 @@ export async function reverse(lat: number, lon: number): Promise<ResolvedPlace |
   return place;
 }
 
+export type TravelMode = "driving" | "walking" | "cycling";
+
+/* OSRM demo serves the `driving` profile; foot/bike may be unavailable on the
+   public instance, so keep a driving fallback instead of failing outright. */
+export function routeProfiles(mode: TravelMode): string[] {
+  if (mode === "walking") return ["foot", "driving"];
+  if (mode === "cycling") return ["bike", "driving"];
+  return ["driving"];
+}
+
+export function haversineMeters(
+  a: { latitude: number; longitude: number },
+  b: { latitude: number; longitude: number }
+): number {
+  return Math.round(haversine(a, b));
+}
+
 export async function route(
   origin: { latitude: number; longitude: number },
   dest: { latitude: number; longitude: number },
-  mode: "driving" | "walking" | "cycling" = "driving"
+  mode: TravelMode = "driving"
 ): Promise<RouteResult | null> {
-  const profile = mode === "walking" ? "foot" : mode === "cycling" ? "bike" : "car";
-  const ck = `route:${profile}:${origin.latitude.toFixed(4)},${origin.longitude.toFixed(4)}:${dest.latitude.toFixed(4)},${dest.longitude.toFixed(4)}`;
+  const ck = `route:${mode}:${origin.latitude.toFixed(4)},${origin.longitude.toFixed(4)}:${dest.latitude.toFixed(4)},${dest.longitude.toFixed(4)}`;
   const cached = cacheGet(ck, "route");
   if (cached) return cached;
 
-  const url = `${ROUTE_BASE}/${profile}/${origin.longitude},${origin.latitude};${dest.longitude},${dest.latitude}?overview=full&geometries=geojson&steps=true`;
-  try {
-    const r = await fetch(url, { signal: AbortSignal.timeout(12000) });
-    if (!r.ok) return null;
-    const j = await r.json();
-    const rt = j.routes?.[0];
-    if (!rt) return null;
-    const coords: [number, number][] = (rt.geometry?.coordinates || []).map(([lon, lat]: [number, number]) => [lat, lon]);
-    const steps: string[] = (rt.legs?.[0]?.steps || []).map((s: any) => s.maneuver?.instruction || s.name || "").filter(Boolean);
-    const lons = coords.map((c) => c[1]);
-    const lats = coords.map((c) => c[0]);
-    const result: RouteResult = {
-      distanceMeters: Math.round(rt.distance),
-      durationSeconds: Math.round(rt.duration),
-      geometry: coords,
-      steps,
-      bounds: {
-        minLat: Math.min(...lats),
-        minLon: Math.min(...lons),
-        maxLat: Math.max(...lats),
-        maxLon: Math.max(...lons),
-      },
-    };
-    cacheSet(ck, { route: result });
-    return result;
-  } catch {
-    return null;
+  for (const profile of routeProfiles(mode)) {
+    const url = `${ROUTE_BASE}/${profile}/${origin.longitude},${origin.latitude};${dest.longitude},${dest.latitude}?overview=full&geometries=geojson&steps=true`;
+    try {
+      const r = await fetch(url, { signal: AbortSignal.timeout(12000) });
+      if (!r.ok) continue;
+      const j = await r.json();
+      const rt = j.routes?.[0];
+      if (!rt) continue;
+      const coords: [number, number][] = (rt.geometry?.coordinates || []).map(([lon, lat]: [number, number]) => [lat, lon]);
+      const steps: string[] = (rt.legs?.[0]?.steps || [])
+        .map((s: any) => s.maneuver?.instruction || s.name || "")
+        .filter(Boolean);
+      const lons = coords.map((c) => c[1]);
+      const lats = coords.map((c) => c[0]);
+      if (!coords.length) continue;
+      const result: RouteResult = {
+        distanceMeters: Math.round(rt.distance),
+        durationSeconds: Math.round(rt.duration),
+        geometry: coords,
+        steps,
+        bounds: {
+          minLat: Math.min(...lats),
+          minLon: Math.min(...lons),
+          maxLat: Math.max(...lats),
+          maxLon: Math.max(...lons),
+        },
+      };
+      cacheSet(ck, { route: result });
+      return result;
+    } catch {
+      /* try next profile */
+    }
   }
+  return null;
 }
 
 export async function distance(
   origin: { latitude: number; longitude: number },
   dest: { latitude: number; longitude: number },
-  mode: "driving" | "walking" | "cycling" = "driving"
+  mode: TravelMode = "driving"
 ): Promise<{ straightLineMeters: number; roadMeters?: number; roadSeconds?: number }> {
   const straight = Math.round(haversine(origin, dest));
   const rt = await route(origin, dest, mode);

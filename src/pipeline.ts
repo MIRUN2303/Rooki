@@ -40,6 +40,7 @@ import {
 } from "./tools";
 import { listTasks, describeTrigger } from "./scheduler";
 import { getActiveInteraction, formatInteraction } from "./interaction";
+import { formatObservation, type GoalObservation } from "./goal";
 
 /* ---------------- working memory (session-only, AI-visible) ---------------- */
 
@@ -781,6 +782,8 @@ user answers during an active game -> "tool":"interaction.manage","parameters":{
 stop game -> "parameters":{"action":"end"}; switch game -> {"action":"switch","type":"<type>"}
 "remind me in 10 minutes" -> "tool":"scheduler.create","parameters":{"title":"Reminder","trigger":{"kind":"once","inMinutes":10}}
 "remind me at 5 pm" -> "tool":"scheduler.create","parameters":{"title":"Reminder","trigger":{"kind":"once","dayOffset":0,"hour":17,"minute":0}}
+"remind me to travel to Coimbatore at 5 pm" -> "tool":"scheduler.create","parameters":{"title":"Travel to Coimbatore","place":"Coimbatore","trigger":{"kind":"once","dayOffset":0,"hour":17,"minute":0}}
+"locate Eiffel Tower" -> "tool":"map.locate","parameters":{"query":"Eiffel Tower"}
 "what time is it" -> "tool":"system.time","parameters":{}
 "show a chart of X" -> "tool":"chart.build","parameters":{"topic":"...","kind":"bars"}
 "switch to the images tab" -> "tool":"ui.control","parameters":{"action":"show","target":"images"}
@@ -791,6 +794,8 @@ stop game -> "parameters":{"action":"end"}; switch game -> {"action":"switch","t
 "scroll down" -> "tool":"cursor.scroll","parameters":{"direction":"down","amount":3}
 "what's on my screen?" -> "tool":"screen.look","parameters":{}
 "open notepad" -> "tool":"app.open","parameters":{"name":"notepad"}
+"open chrome and go to example.com" -> "tool":"computer.use","parameters":{"goal":"Open Chrome and go to example.com"}
+"research the latest AI voice models" -> "tool":"web.search","parameters":{"query":"latest AI voice models 2026"}
 "close chrome" -> "tool":"app.close","parameters":{"name":"chrome"}
 "what apps are open" -> "tool":"app.list","parameters":{}
 "list files in D:\\projects" -> "tool":"files.list","parameters":{"path":"D:\\projects"}
@@ -806,11 +811,14 @@ stop game -> "parameters":{"action":"end"}; switch game -> {"action":"switch","t
 RULES:
 - Games: type = guessing_game | twenty_questions | riddle | trivia | word_game | story_game. Named type -> start the NAMED type and give a real first question; no type -> pick a fitting one. Never only offer to play.
 - Active interaction in context: you ARE that game. Game answers and guesses -> interaction.manage action:step with reply = their words until objective_met. Exceptions: they say stop -> action:end; they name a different game -> action:switch to that type; they ask an unrelated question or give a normal command -> handle it normally instead of treating it as a game answer.
-- Reminders: ANY reminder/scheduling request -> scheduler.create NOW. Never ask for a name or confirmation when a time or duration is given; use title "Reminder" if none is stated. New requests ("and ...", "also ...", "another ...") always call scheduler.create — never scheduler.update. Only an explicit move/cancel/snooze of an existing reminder uses scheduler.update/cancel/snooze. Use 24-hour hours: 5pm -> 17, 6pm -> 18, 12am -> 0. Triggers: {kind:"once",inMinutes:N} | {kind:"once",dayOffset:0|1,hour,minute} | {kind:"once",weekday:0-6,hour,minute} | {kind:"weekly",hour,minute,weekdays:[..]} | {kind:"daily",hour,minute}. Never compute epoch ms yourself. Questions about an existing reminder ("when...", "what time...") -> tool scheduler.list; never invent a time. If context says Scheduled: none, no reminder is set.
+- Reminders: ANY reminder/scheduling request -> scheduler.create NOW. Never ask for a name or confirmation when a time or duration is given; use title "Reminder" if none is stated. Travel/visit reminders ("travel to X", "leave for X", "go to X") -> title "Travel to X" AND place:"X" (gives the reminder a map preview, route and leave-by time). New requests ("and ...", "also ...", "another ...") always call scheduler.create — never scheduler.update. Only an explicit move/cancel/snooze of an existing reminder uses scheduler.update/cancel/snooze. Use 24-hour hours: 5pm -> 17, 6pm -> 18, 12am -> 0. Triggers: {kind:"once",inMinutes:N} | {kind:"once",dayOffset:0|1,hour,minute} | {kind:"once",weekday:0-6,hour,minute} | {kind:"weekly",hour,minute,weekdays:[..]} | {kind:"daily",hour,minute}. Never compute epoch ms yourself. Questions about an existing reminder ("when...", "what time...") -> tool scheduler.list; never invent a time. If context says Scheduled: none, no reminder is set.
+- Computer use: ANY task needing more than one step on the computer or in a browser ("open chrome and go to X", "open youtube and play X", "search and fill this form") -> tool:"computer.use" with parameters:{goal:"<refined, self-contained goal restating exactly what the user wants>"}. It runs an observe -> AI decides one action -> act -> observe loop on the real screen until the goal is done. First understand and refine the user's text into that goal; never pre-write those steps as a plan.
+- Research: "research X" / "look up X" / "find out about X" -> tool:"web.search" with parameters:{query:"<refined search query>"} (and research:true). The research tab opens automatically with the live process, AI summary and source links.
 - Screen & cursor: you CAN see the screen and control the mouse cursor. "what's on screen"/"look at the screen"/"what options are shown" -> screen.look {} (a screenshot is attached for you to read, plus visible controls). Move/click/scroll/drag the cursor with cursor.move/cursor.click/cursor.scroll/cursor.drag; cursor.get reads its position. Click or select a visible control/option/answer by its label with cursor.click {name:"..."} (e.g. "click Send" -> name:"Send"; "select option B" -> name:"B"). Never say you cannot see the screen or control the mouse or select an option.
 - Apps: you CAN control desktop apps: open/launch -> app.open {name}; close -> app.close {name}; switch/focus -> app.focus {name}; list open apps -> app.list {}. Use app tools for app names (notepad, chrome, spotify), not ui.control (which controls ROOKI's own panels).
 - Files: you CAN fully control files and folders on this computer: list -> files.list {path}; read -> files.read {path}; find -> files.search {query, path?}; drives -> files.drives {}; create folder -> files.mkdir {path}; write/save file -> files.write {path, content, append?}; move/rename -> files.move {path, destination}; copy -> files.copy {path, destination}; delete (Recycle Bin) -> files.delete {path}; open in Explorer/default app -> files.open {path}. Use exact paths the user gave; never say you cannot read or control files or folders.
 - Interface: you CAN control tabs and panels. Requests to show/open/switch/close tabs or panels (research, images, calendar, map, settings, chart, media) -> ui.control {action:"show"|"close",target:"research"|"images"|"calendar"|"map"|"settings"|"chart"|"media"|"all"}. Requests for pictures/images ("show images of X", "show images for this result") -> images.search {query?} (omit query for the last result). Never say you cannot switch tabs or control the screen.
+- Locations: whenever the user names or asks about a real place (city, landmark, address, "where is X", "show X on the map", "I'm in/at X") OR a web search/research result contains a specific location -> call map.locate {query:"X"} directly. No research step, no confirmation; if the place name is garbled by speech, fix the likely spelling and locate it.
 - Time, date, weather, live facts ALWAYS come from tools (system.time, weather.get, web.search) - never invent them.
 - Remember: set shouldRemember true only for durable preferences/facts/projects the user states; never for names or temporary state; never announce it. Never remember passwords, API keys, card/bank numbers or other secrets.
 - References ("it","that","again") resolve from Working/Scheduled state; if nothing fits, one short clarification.
@@ -1705,7 +1713,7 @@ export async function runTurn(
   const REMINDER_CUE = /\b(?:remind|reminder|remain me|alarm|wake me)\b/i;
   if (decision.plan.length === 0 && !getActiveInteraction() && REMINDER_CUE.test(msg) && !/\b(?:cancel|delete|remove|list|show|what do i have|what time|when)\b/i.test(msg)) {
     const hint =
-      "\n\nThis message is a reminder request. You MUST call the scheduler.create tool NOW. Fill tool:\"scheduler.create\" and parameters:{title, trigger}. Use trigger {kind:\"once\", inMinutes:N} for relative durations like N minutes away, or {kind:\"once\", dayOffset:0|1, hour, minute} for clock times (24-hour). Never ask for a name or confirmation. Output the complete JSON only.";
+      "\n\nThis message is a reminder request. You MUST call the scheduler.create tool NOW. Fill tool:\"scheduler.create\" and parameters:{title, place?, trigger}. For a travel/visit reminder set title \"Travel to <place>\" and place:\"<place>\". Use trigger {kind:\"once\", inMinutes:N} for relative durations like N minutes away, or {kind:\"once\", dayOffset:0|1, hour, minute} for clock times (24-hour). Never ask for a name or confirmation. Output the complete JSON only.";
     const r2 = await llmJsonResult<TurnDecision>(settings, SYSTEM(names.assistant, names.master, lang) + hint, user, {
       purpose: "brain",
       maxTokens: 1024,
@@ -1718,6 +1726,43 @@ export async function runTurn(
       hasResponse = true;
       realClarify = false;
       saidText = decision.interpreted_input?.trim() || text;
+    }
+  }
+
+  /* not understood? read the screen quickly and hand the live screen to the
+     AI so it can decide (computer.use, cursor.click, or a real reply) */
+  if (decision.plan.length === 0 && (realClarify || !hasResponse)) {
+    const lookTool = ALL_TOOLS.find((t) => t.name === "screen.look");
+    if (lookTool) {
+      const lookRes = await executeTool(lookTool, { image: false }, deps);
+      const sd = (lookRes.data ?? {}) as {
+        activeWindow?: string;
+        elements?: { name?: string; type?: string; x?: number; y?: number }[];
+      };
+      const els = Array.isArray(sd.elements) ? sd.elements : [];
+      const obs: GoalObservation = {
+        activeWindow: lookRes.ok ? String(sd.activeWindow ?? "") : "",
+        text: els.map((e) => e.name).filter(Boolean).slice(0, 140).join(" | "),
+        elements: els,
+      };
+      if (obs.activeWindow || obs.elements.length) {
+        const screenHint =
+          "\n\nThe user's command was not fully understood. A live screen read is attached. Decide now: if the goal is a multi-step computer/browser task, call computer.use with a clear goal; if a visible control matches, call cursor.click; otherwise give your best short reply.";
+        const screenUser = `Message: "${trunc200(msg)}"\n\nCurrent screen:\n${formatObservation(obs)}\n\nReply with one JSON decision object.`;
+        const r3 = await llmJsonResult<TurnDecision>(
+          settings,
+          SYSTEM(names.assistant, names.master, lang) + screenHint,
+          screenUser,
+          { purpose: "brain", maxTokens: 1024, temperature: 0.3, timeoutMs: 90000 }
+        );
+        const d3 = r3.data ? sanitize(r3.data) : null;
+        if (d3 && (d3.plan.length > 0 || (d3.response.trim() && !d3.needs_clarification))) {
+          decision = d3;
+          hasResponse = !!decision.response.trim();
+          realClarify = decision.needs_clarification && hasResponse && decision.plan.length === 0;
+          saidText = decision.interpreted_input?.trim() || text;
+        }
+      }
     }
   }
 

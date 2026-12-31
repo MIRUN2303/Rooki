@@ -7,7 +7,7 @@
 import { callAgent } from "./agent";
 import {
   createTask, listTasks, getTask, updateTask, cancelTask, completeTask,
-  snoozeTask, describeTrigger,
+  snoozeTask, describeTrigger, travelPlaceName, taskPlace, enrichTravelTask,
 } from "./scheduler";
 import type { ScheduledTask } from "./scheduler";
 import {
@@ -38,6 +38,13 @@ import {
 import { searchImages, type ResearchMode } from "./research";
 import { parseUiCommand, type UiCommand, type UiResult } from "./uiControl";
 import type { ResearchResult } from "./engine";
+import {
+  decideGoal,
+  runGoal,
+  type GoalObservation,
+  type GoalStep,
+  type GoalSession,
+} from "./goal";
 import {
   type InteractionType,
   INTERACTION_TYPES,
@@ -173,6 +180,8 @@ const os = (name: string, desc: string, permission: "auto" | "confirm" = "auto")
     }
     if (name === "cursor.scroll") return `scrolled ${d.direction} ${d.amount ?? 0} step(s) at (${d.x}, ${d.y})`;
     if (name === "cursor.drag") return `dragged cursor from (${d.x1}, ${d.y1}) to (${d.x2}, ${d.y2})`;
+    if (name === "keyboard.type") return `typed ${d.chars ?? 0} character(s)`;
+    if (name === "keyboard.press") return `pressed ${d.key ?? ""}`;
     if (name === "screen.look") {
       const els = (Array.isArray(d.elements) ? d.elements : []) as { name?: string; type?: string; x?: number; y?: number }[];
       const names = els
@@ -416,7 +425,78 @@ const TOOLS: ToolDef[] = [
   os("cursor.click", "click mouse cursor: args {x?,y?} or {name: visible control/button text}, {button: left|right, clicks: 1|2}"),
   os("cursor.scroll", "scroll mouse wheel: args {direction: up|down, amount?: 1-20}"),
   os("cursor.drag", "drag mouse cursor from (x1,y1) to (x2,y2); args {x1,y1,x2,y2}"),
+  os("keyboard.type", "type text into the currently focused field or app; args {text}"),
+  os("keyboard.press", "press a key or shortcut on the focused app; args {key: 'enter'|'tab'|'esc'|'ctrl+l'|'ctrl+a'|'alt+f4'|...}"),
   os("screen.look", "see the screen: screenshot + active window + visible UI controls with positions; use for what is on screen, reading the screen, finding a button or link before clicking"),
+  {
+    name: "computer.use",
+    desc: "run a multi-step task on the real computer: reads the screen, the AI picks ONE action, runs it, reads the screen again, repeats until the goal is done. Use for anything needing several steps across apps/browser (open chrome and go to a site, search and play a video, fill a form)",
+    permission: "auto",
+    run: async (args, deps) => {
+      const goal = String(args.goal ?? "").trim() || deps.userText.trim();
+      if (!goal) return { ok: false, error: "no goal provided" };
+      const session: GoalSession = {
+        goal,
+        kind: "computer",
+        history: [],
+        pending: null,
+        cancelled: false,
+      };
+      const outcome = await runGoal(session, {
+        maxSteps: 12,
+        observe: async (): Promise<GoalObservation> => {
+          const look = toolByName("screen.look");
+          if (!look) return { activeWindow: "", text: "", elements: [] };
+          const r = await executeTool(look, { image: false }, deps);
+          if (!r.ok) return { activeWindow: "", text: "", elements: [] };
+          const d = (r.data ?? {}) as {
+            activeWindow?: string;
+            elements?: { name?: string; type?: string; x?: number; y?: number }[];
+          };
+          const els = Array.isArray(d.elements) ? d.elements : [];
+          return {
+            activeWindow: String(d.activeWindow ?? ""),
+            text: els.map((e) => e.name).filter(Boolean).slice(0, 140).join(" | "),
+            elements: els,
+          };
+        },
+        act: async (action) => {
+          const t = toolByName(action.tool);
+          if (!t) return { ok: false, error: `unknown tool: ${action.tool}` };
+          const r = await executeTool(t, action.args, deps);
+          /* let the UI settle before the next screen read */
+          await new Promise((res) => setTimeout(res, 700));
+          return { ok: r.ok, summary: r.summary, error: r.error };
+        },
+        decide: (ctx) => decideGoal(deps.settings, ctx.goal, ctx.kind, ctx.obs, ctx.history),
+      });
+      const steps = session.history.filter((s: GoalStep) => s.tool !== "__done_claim__").length;
+      if (outcome.status === "done") {
+        return {
+          ok: true,
+          verified: true,
+          summary: outcome.summary,
+          data: { goal, status: outcome.status, steps, history: session.history },
+        };
+      }
+      if (outcome.status === "needs-confirm") {
+        return {
+          ok: false,
+          error: `needs your confirmation before ${outcome.reason}`,
+          data: { goal, status: outcome.status, steps, history: session.history },
+        };
+      }
+      return {
+        ok: false,
+        error: outcome.summary,
+        data: { goal, status: outcome.status, steps, history: session.history },
+      };
+    },
+    render: (d) => {
+      const r = d as { goal?: string; status?: string; steps?: number };
+      return `computer goal "${s80(r.goal ?? "")}" ${r.status ?? "done"} in ${r.steps ?? 0} step(s)`;
+    },
+  },
   {
     name: "media.control",
     desc: "control the active Rooki player: args {action: 'pause'|'resume'|'next'|'previous'} — routes to the in-app media widget when one is open",
@@ -736,26 +816,23 @@ const TOOLS: ToolDef[] = [
     name: "map.locate",
     desc: "locate/show a place on the map: args {query: 'Eiffel Tower'} — use for 'where is X', 'locate X', 'show X on the map', 'directions to X', or any discussion about a place. Opens the map panel with markers, images and info.",
     permission: "auto",
-    run: async (args, deps) => {
+    run: async (args) => {
       const query = String(args.query ?? "").trim();
       if (!query) return { ok: false, error: "query required", unsupported: true };
-      // research-first: understand the place (esp. with messy transcription) and
-      // collect a short summary before locating the exact spot
-      let researchSummary = "";
-      try {
-        if (deps?.startResearch) {
-          const r = await deps.startResearch(query, (deps.lang ?? "en") as "en" | "zh", false, true);
-          if (r) researchSummary = ((r.answer as any)?.en || (r.answer as any)?.zh || "").slice(0, 260);
-        }
-      } catch {}
-      const { searchLocation, getDeviceLocation } = await import("./location");
-      const res = await searchLocation(query);
-      if (!res.length) return { ok: false, error: `couldn't find a place for "${query}"`, unsupported: true };
+      /* locate directly: geocode (with web fallback inside searchLocation) and
+         open the map now — never wait for a research pass */
+      const { searchLocation, getCurrentLocation } = await import("./location");
+      const searchPromise = searchLocation(query);
       let origin: { latitude: number; longitude: number } | null = null;
       try {
-        const pos = await getDeviceLocation();
-        origin = { latitude: pos.latitude, longitude: pos.longitude };
+        const loc = await Promise.race([
+          getCurrentLocation(),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
+        ]);
+        if (loc) origin = { latitude: loc.latitude, longitude: loc.longitude };
       } catch {}
+      const res = await searchPromise;
+      if (!res.length) return { ok: false, error: `couldn't find a place for "${query}"`, unsupported: true };
       const places = res.slice(0, 5).map((r) => ({
         name: r.name, city: r.city, region: r.region, country: r.country,
         latitude: r.latitude, longitude: r.longitude,
@@ -770,13 +847,13 @@ const TOOLS: ToolDef[] = [
         confidence: "0.8",
       });
       if (places.length === 1) {
-        return { ok: true, verified: true, data: { query, places }, summary: `located ${places[0].name} on the map (${places[0].latitude.toFixed(3)}, ${places[0].longitude.toFixed(3)})${researchSummary ? " — " + researchSummary : ""}` };
+        return { ok: true, verified: true, data: { query, places }, summary: `located ${places[0].name} on the map (${places[0].latitude.toFixed(3)}, ${places[0].longitude.toFixed(3)})` };
       }
       return {
         ok: true,
         verified: true,
         data: { query, places },
-        summary: `found ${places.length} possible matches for "${query}": ${places.map((p) => p.name).join(" | ")}. Showed all on the map — briefly ask which one they mean ("did you mean A or B?")${researchSummary ? " — " + researchSummary : ""}.`,
+        summary: `found ${places.length} possible matches for "${query}": ${places.map((p) => p.name).join(" | ")}. Showed all on the map — briefly ask which one they mean ("did you mean A or B?").`,
       };
     },
     render: (d) => JSON.stringify(d),
@@ -934,7 +1011,7 @@ const TOOLS: ToolDef[] = [
     run: async (args) => {
       const url = String(args.url ?? "").trim();
       if (!url) return { ok: false, error: "no url provided", unsupported: true };
-      const res = await callAgent("browser.navigate", { url });
+      const res = await callAgent("browser.open", { url });
       return res;
     },
     render: (d) => {
@@ -1290,7 +1367,7 @@ const schedTools: ToolDef[] = [
   },
   {
     name: "scheduler.create",
-    desc: "schedule a task/reminder. args: title (string), trigger {kind:\"once\"|\"daily\"|\"weekly\", ONE of: inMinutes (relative, e.g. 3), OR dayOffset (0=today,1=tomorrow) + hour + minute, OR at (epoch ms), OR weekday (0-6) + hour + minute; recurring adds weekdays?: [0-6] for weekly}. optional leadMinutes, durationMin?",
+    desc: "schedule a task/reminder. args: title, place? (travel destination — auto map+route+leave-by), trigger {kind:\"once\"|\"daily\"|\"weekly\", ONE of: inMinutes (relative, e.g. 3), OR dayOffset (0=today,1=tomorrow) + hour + minute, OR at (epoch ms), OR weekday (0-6) + hour + minute; recurring adds weekdays?: [0-6] for weekly}. optional leadMinutes, durationMin?",
     permission: "auto",
     run: async (args, deps) => {
       let rawTrig: unknown = args.trigger;
@@ -1312,9 +1389,19 @@ const schedTools: ToolDef[] = [
       if (kind === "once" && num(trig.inMinutes) == null && num(trig.dayOffset) == null && num(trig.weekday) == null && hour == null && (at == null || at <= Date.now())) {
         return { ok: false, error: "trigger needs a FUTURE time: inMinutes=N, or hour+minute (today or tomorrow), or dayOffset+hour+minute, or weekday+hour+minute, or future epoch ms at", unsupported: true };
       }
+      const rawTitle = String(args.title ?? "").trim() || "Reminder";
+      const description = args.description ? String(args.description) : undefined;
+      /* reminders about going somewhere carry a map link: the model may pass
+         place, or the title / spoken words already name the destination */
+      const placeRaw = String(args.place ?? args.location ?? "").trim();
+      const titlePlace = travelPlaceName(rawTitle);
+      const userText = String(deps?.userText ?? "");
+      const userPlace = !placeRaw && !titlePlace && /\b(?:remind|reminder|alarm)\b/i.test(userText) ? travelPlaceName(userText) : null;
+      const travelTo = placeRaw || titlePlace || userPlace || "";
+      const title = titlePlace ? rawTitle : placeRaw && /^reminder$/i.test(rawTitle) ? `Travel to ${placeRaw}` : rawTitle;
       const { task, conflict } = createTask({
-        title: String(args.title ?? "").trim() || "Reminder",
-        description: args.description ? String(args.description) : undefined,
+        title,
+        description,
         trigger: {
           kind,
           at: kind === "once" ? at : undefined,
@@ -1332,12 +1419,14 @@ const schedTools: ToolDef[] = [
         cancelTask(task.id);
         return { ok: false, error: "that time is already in the past — ask for a future time", unsupported: true };
       }
+      if (travelTo) void enrichTravelTask(task.id, travelTo, !!(placeRaw || titlePlace)).catch(() => {});
+      const mapAttached = !!travelTo || !!taskPlace(task);
       window.dispatchEvent(new CustomEvent("rooki-scheduler-open"));
       return {
         ok: true,
         verified: true,
-        data: { id: task.id, title: task.title, when: task.nextRunAt, recurrence: task.recurrence ?? null, conflict: conflict ? `overlaps "${conflict.conflictingWith.title}" (${conflict.window})` : null },
-        summary: `reminder "${task.title}" set for ${task.nextRunAt ? new Date(task.nextRunAt).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : describeTrigger(task.trigger)}${conflict ? ` - note: ${conflict.conflictingWith.title} already occupies around that time` : ""}`,
+        data: { id: task.id, title: task.title, when: task.nextRunAt, recurrence: task.recurrence ?? null, conflict: conflict ? `overlaps "${conflict.conflictingWith.title}" (${conflict.window})` : null, map: mapAttached, place: travelTo || null },
+        summary: `reminder "${task.title}" set for ${task.nextRunAt ? new Date(task.nextRunAt).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : describeTrigger(task.trigger)}${mapAttached ? ` — map link attached${travelTo ? ` for ${travelTo}` : ""}` : ""}${conflict ? ` - note: ${conflict.conflictingWith.title} already occupies around that time` : ""}`,
       };
     },
     render: (d) => JSON.stringify(d),
@@ -1663,10 +1752,12 @@ export const INTERACTION_TOOL: ToolDef = {
 
 /* ---------------- interface + image tools ---------------- */
 
+let lastImagesQuery = "";
+
 const uiTools: ToolDef[] = [
   {
     name: "ui.control",
-    desc: "control app interface tabs/panels: args {action: 'show'|'close'|'toggle', target: 'research'|'images'|'calendar'|'map'|'settings'|'chart'|'media'|'all'} - switch to research/images tab, open calendar/map/settings, close panels",
+    desc: "control app interface tabs/panels: args {action: 'show'|'close'|'toggle', target: 'research'|'images'|'calendar'|'map'|'settings'|'chart'|'media'|'all', view?: 'month'|'day'|'reminders'|'schedules'} - switch to research/images tab, open calendar (month/day view or reminders/schedules list), map/settings, close panels",
     permission: "auto",
     run: async (args) => {
       const cmd = parseUiCommand(args);
@@ -1692,36 +1783,43 @@ const uiTools: ToolDef[] = [
       return {
         ok: true,
         verified: true,
-        data: { action: cmd.action, target: cmd.target, state: r.state },
+        data: { action: cmd.action, target: cmd.target, view: cmd.view, state: r.state },
         summary: r.message,
       };
     },
     render: (d) => {
-      const r = d as { action?: string; target?: string };
-      return `${r.action ?? "show"} ${r.target ?? ""}`.trim();
+      const r = d as { action?: string; target?: string; view?: string };
+      return `${r.action ?? "show"} ${r.target ?? ""}${r.view ? ` (${r.view})` : ""}`.trim();
     },
   },
   {
     name: "images.search",
-    desc: "show relevant images/pictures/photos: args {query?: 'topic'} - omit query to show images for the last research result",
+    desc: "show relevant images/pictures/photos: args {query?: 'topic', websiteOnly?: boolean} - omit query to use the last research result or last image topic; websiteOnly pulls from the brand/company official website (args {websiteOnly:true} after asking for a brand's images)",
     permission: "auto",
     run: async (args, deps) => {
+      const websiteOnly = Boolean(args.websiteOnly ?? args.website ?? args.fromWebsite ?? args.official ?? false);
       let q = String(args.query ?? args.q ?? args.topic ?? "").trim();
-      if (/^(?:this|that|it|the result|this result|the research|the research result|the images?)$/i.test(q)) q = "";
+      if (/^(?:this|that|it|the result|this result|the research|the research result|the images?|their website|its website)$/i.test(q)) q = "";
+      if (websiteOnly && (!q || /website|site/i.test(q)) && lastImagesQuery) q = lastImagesQuery;
       const last = lastResearchResult();
       let usingResult = false;
       if (!q) {
-        if (!last) {
-          const msg = "There's no research result to show images for yet.";
+        if (websiteOnly && lastImagesQuery) q = lastImagesQuery;
+        else if (!last) {
+          const msg = websiteOnly
+            ? "Tell me which brand or company's website to pull images from."
+            : "There's no research result to show images for yet.";
           return { ok: false, error: msg, summary: msg, unsupported: true };
+        } else {
+          q = last.topic || "";
+          usingResult = true;
         }
-        q = last.topic || "";
-        usingResult = true;
       }
       if (!q) {
         const msg = "Tell me what to show images of.";
         return { ok: false, error: msg, summary: msg, unsupported: true };
       }
+      lastImagesQuery = q;
       const matchLast =
         !!last &&
         (usingResult || String(last.topic ?? "").toLowerCase().includes(q.toLowerCase()));
@@ -1735,7 +1833,7 @@ const uiTools: ToolDef[] = [
       let imgs: Awaited<ReturnType<typeof searchImages>>["images"] = [];
       let links: Awaited<ReturnType<typeof searchImages>>["links"] = [];
       try {
-        const res = await searchImages(q, sourceUrls);
+        const res = await searchImages(q, sourceUrls, websiteOnly ? { officialOnly: true } : {});
         imgs = res.images;
         links = res.links;
       } catch {
@@ -1743,14 +1841,18 @@ const uiTools: ToolDef[] = [
       }
       fire({ action: "set", query: q, images: imgs, links });
       if (!imgs.length) {
-        const msg = `No images found for ${q}.`;
+        const msg = websiteOnly
+          ? `No images found on the official website for ${q}.`
+          : `No images found for ${q}.`;
         return { ok: false, error: msg, summary: msg, unsupported: true, data: { query: q, count: 0, links: links.length } };
       }
       return {
         ok: true,
         verified: true,
-        data: { query: q, count: imgs.length, links: links.length },
-        summary: `Showing ${imgs.length} image${imgs.length === 1 ? "" : "s"} for ${q}; ${links.length} image link${links.length === 1 ? "" : "s"} listed in the panel.`,
+        data: { query: q, count: imgs.length, links: links.length, websiteOnly },
+        summary: websiteOnly
+          ? `Showing ${imgs.length} image${imgs.length === 1 ? "" : "s"} for ${q} from their official website; ${links.length} image link${links.length === 1 ? "" : "s"} listed in the panel.`
+          : `Showing ${imgs.length} image${imgs.length === 1 ? "" : "s"} for ${q}; ${links.length} image link${links.length === 1 ? "" : "s"} listed in the panel.`,
       };
     },
     render: (d) => {

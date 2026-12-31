@@ -194,6 +194,26 @@ export function mapPayload(text: string): string {
     .trim();
 }
 
+/* Direct locate commands ("locate X", "where is X", "show X on the map",
+   "I'm in X") -> the place query, without waiting for an LLM. */
+export function parseLocatePhrase(raw: string): string | null {
+  const t = String(raw ?? "").trim();
+  if (!t || /[\u4e00-\u9fa5]/.test(t)) return null;
+  const m =
+    /^(?:locate|pin|mark|put)\s+(.+?)(?:\s+(?:on|in)\s+(?:the\s+)?map)?[.!?]*$/i.exec(t) ||
+    /^(?:show(?:\s+me)?|find|search)\s+(.+?)\s+(?:on|in)\s+(?:the\s+)?map[.!?]*$/i.exec(t) ||
+    /^where(?:'s|\s+is|\s+are)\s+(.+?)(?:\s+located)?[?]?$/i.exec(t) ||
+    /^(?:take me to|navigate to|route to|directions? to)\s+(.+?)[.!?]*$/i.exec(t) ||
+    /^(?:my location is|i(?:'m| am)\s+(?:at|in|near)|we(?:'re| are)\s+(?:at|in|near))\s+(.+?)[.!?]*$/i.exec(t);
+  if (!m) return null;
+  const q = m[1]
+    .replace(/\b(?:on the map|on map|please|for me)\b/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (q.length < 2 || /^(?:it|that|this|there|me|my location|where i am)$/i.test(q)) return null;
+  return q;
+}
+
 export function needsResearchReply(lang: Lang): string {
   return lang === "en"
     ? "I don't have that on hand yet. Want me to look it up?"

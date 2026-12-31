@@ -20,11 +20,17 @@ contextBridge.exposeInMainWorld("rookiFloat", {
     ipcRenderer.on("rooki:conv", listener);
     return () => ipcRenderer.removeListener("rooki:conv", listener);
   },
-  // icon state (idle / listening / thinking / speaking / notice / error)
+  // state (idle / listening / thinking / speaking / notice / error)
   onState: (cb) => {
     const listener = (_e, s) => cb(s);
     ipcRenderer.on("rooki:state", listener);
     return () => ipcRenderer.removeListener("rooki:state", listener);
+  },
+  // live mic/voice level 0..1 for the audio wave rings
+  onAudio: (cb) => {
+    const listener = (_e, v) => cb(v);
+    ipcRenderer.on("rooki:audio", listener);
+    return () => ipcRenderer.removeListener("rooki:audio", listener);
   },
   // notification (reminder fired, task finished, …)
   onNotify: (cb) => {
@@ -33,6 +39,7 @@ contextBridge.exposeInMainWorld("rookiFloat", {
     return () => ipcRenderer.removeListener("rooki:notify", listener);
   },
   // commands the floater can issue back to main
+  modeGet: () => ipcRenderer.invoke("rooki:mode:get"),
   restore: () => ipcRenderer.send("rooki:floating:restore"),
   maximize: () => ipcRenderer.send("rooki:floating:maximize"),
   menu: () => ipcRenderer.send("rooki:floating:menu"),

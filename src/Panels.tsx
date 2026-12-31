@@ -31,34 +31,39 @@ export interface LogEntry {
   kind: "step" | "source" | "done" | "error";
 }
 
+export type ResearchView = "research" | "links";
+
 export function ResearchPanel({
   open,
   active,
-  expanded,
   logs,
   result,
   lang,
   onSearch,
   onClose,
+  view,
+  onView,
 }: {
   open: boolean;
   active: boolean;
-  expanded: boolean;
   logs: LogEntry[];
   result: ResearchResult | null;
   lang: Lang;
   onSearch?: (query: string) => void;
   onClose: () => void;
+  view: ResearchView;
+  onView: (v: ResearchView) => void;
 }) {
   const bodyRef = useRef<HTMLDivElement>(null);
   const [searchQ, setSearchQ] = useState("");
 
   useEffect(() => {
-    if (bodyRef.current) bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
-  }, [logs.length, result, expanded]);
+    if (bodyRef.current && view === "research") bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
+  }, [logs.length, result, view, active]);
 
   const count = result ? String(result.sources.length).padStart(2, "0") : "··";
   const statusColor = active ? "#35e0ff" : result ? "#c9c2ff" : "#7c5cff";
+  const latest = logs.length ? logs[logs.length - 1] : null;
 
   return (
     <aside className={`panel-shell research${open ? " open" : ""}`}>
@@ -83,44 +88,75 @@ export function ResearchPanel({
             </button>
           </header>
 
-          <div className="panel-body" ref={bodyRef}>
-            {onSearch && (
-              <form
-                className="research-search"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const q = searchQ.trim();
-                  if (!q) return;
-                  onSearch(q);
-                }}
-              >
-                <input
-                  value={searchQ}
-                  onChange={(e) => setSearchQ(e.target.value)}
-                  placeholder={lang === "en" ? "Search the web in browser..." : "?????????"}
-                  aria-label={lang === "en" ? "search the web" : "?????"}
-                  spellCheck={false}
-                />
-                <button type="submit" disabled={!searchQ.trim() || active}>
-                  {active ? (lang === "en" ? "..." : "...") : lang === "en" ? "Search" : "??"}
-                </button>
-              </form>
-            )}
-            {logs.map((l, i) => (
-              <div
-                key={i}
-                className={`log-entry${l.kind === "done" ? " done" : ""}${l.kind === "error" ? " error" : ""}`}
-              >
-                <span className="t">{l.time}</span>
-                <span>{l.text}</span>
-              </div>
-            ))}
+          <div className="research-tabs" role="tablist" aria-label="Research views">
+            <button
+              role="tab"
+              aria-selected={view === "research"}
+              className={`research-tab${view === "research" ? " active" : ""}`}
+              onClick={() => onView("research")}
+            >
+              {lang === "en" ? "Research" : "研究过程"}
+              {active && <i className="research-live-dot" />}
+            </button>
+            <button
+              role="tab"
+              aria-selected={view === "links"}
+              className={`research-tab${view === "links" ? " active" : ""}`}
+              onClick={() => onView("links")}
+            >
+              {lang === "en" ? "Source links" : "来源链接"}
+              <span className="research-tab-n">{result ? result.sources.length : 0}</span>
+            </button>
+          </div>
 
-            {result && (
-              <div className="findings">
-                <div className="findings-head">{loc(result.summary, lang)}</div>
-                {expanded && (
-                  <>
+          <div className="panel-body" ref={bodyRef}>
+            {view === "research" ? (
+              <>
+                {onSearch && (
+                  <form
+                    className="research-search"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const q = searchQ.trim();
+                      if (!q) return;
+                      onSearch(q);
+                    }}
+                  >
+                    <input
+                      value={searchQ}
+                      onChange={(e) => setSearchQ(e.target.value)}
+                      placeholder={lang === "en" ? "Search the web in browser..." : "在浏览器中搜索..."}
+                      aria-label={lang === "en" ? "search the web" : "搜索网页"}
+                      spellCheck={false}
+                    />
+                    <button type="submit" disabled={!searchQ.trim() || active}>
+                      {active ? "..." : lang === "en" ? "Search" : "搜索"}
+                    </button>
+                  </form>
+                )}
+
+                {active && (
+                  <div className="research-live" role="status" aria-live="polite">
+                    <i className="research-live-dot" />
+                    <span className="research-live-label">{lang === "en" ? "AI is working" : "AI 正在执行"}</span>
+                    <span className="research-live-step">{latest ? latest.text : lang === "en" ? "Understanding the request…" : "正在理解请求…"}</span>
+                  </div>
+                )}
+
+                {logs.map((l, i) => (
+                  <div
+                    key={i}
+                    className={`log-entry${l.kind === "done" ? " done" : ""}${l.kind === "error" ? " error" : ""}`}
+                  >
+                    <span className="t">{l.time}</span>
+                    <span>{l.text}</span>
+                  </div>
+                ))}
+
+                {result && (
+                  <div className="findings">
+                    <div className="findings-head">{lang === "en" ? "AI summary" : "AI 总结"}</div>
+                    <div className="research-answer">{loc(result.answer, lang)}</div>
                     <div className="stats-grid">
                       {result.stats.map((s: Stat, i: number) => (
                         <div className="stat-cell" key={i}>
@@ -130,16 +166,40 @@ export function ResearchPanel({
                       ))}
                     </div>
                     {result.report && (
-                      <>
-                        <div className="findings-head" style={{ marginTop: 4 }}>
-                          {lang === "en" ? "Detailed report" : "详细报告"}
-                        </div>
+                      <details className="research-report">
+                        <summary>{lang === "en" ? "Detailed report" : "详细报告"}</summary>
                         <div className="report-body">{loc(result.report, lang)}</div>
-                      </>
+                      </details>
                     )}
-                    <div className="findings-head" style={{ marginTop: 4 }}>
-                      {lang === "en" ? "Sources" : "来源"}
+                    <button className="research-jump" onClick={() => onView("links")}>
+                      {lang === "en" ? `Open source links (${result.sources.length})` : `查看来源链接（${result.sources.length}）`}
+                    </button>
+                  </div>
+                )}
+
+                {!result && !active && (
+                  <div className="log-entry">
+                    <span className="t">—</span>
+                    <span style={{ color: "var(--ink-faint)" }}>
+                      {lang === "en" ? "No research session. Try “Research <topic>”." : "无研究会话。试试「研究 <主题>」。"}
+                    </span>
+                  </div>
+                )}
+              </>
+            ) : (
+              <>
+                {result ? (
+                  <div className="findings">
+                    <div className="findings-head">{lang === "en" ? "Chat tags" : "聊天标签"}</div>
+                    <div className="research-tags">
+                      {result.stats.map((s: Stat, i: number) => (
+                        <div className="msg-stat" key={i}>
+                          <span className="v">{s.value}</span>
+                          <span className="l">{loc(s.label, lang)}</span>
+                        </div>
+                      ))}
                     </div>
+                    <div className="findings-head">{lang === "en" ? "Source links" : "来源链接"}</div>
                     <div className="source-list">
                       {result.sources.map((s: SourceRef, i: number) => (
                         <a
@@ -160,18 +220,22 @@ export function ResearchPanel({
                         </a>
                       ))}
                     </div>
-                  </>
+                  </div>
+                ) : (
+                  <div className="log-entry">
+                    <span className="t">—</span>
+                    <span style={{ color: "var(--ink-faint)" }}>
+                      {active
+                        ? lang === "en"
+                          ? "Links appear as sources are found…"
+                          : "来源链接会在搜索时出现…"
+                        : lang === "en"
+                          ? "No source links yet."
+                          : "暂无来源链接。"}
+                    </span>
+                  </div>
                 )}
-              </div>
-            )}
-
-            {!result && !active && (
-              <div className="log-entry">
-                <span className="t">—</span>
-                <span style={{ color: "var(--ink-faint)" }}>
-                  {lang === "en" ? "No research session. Try “Research <topic>”." : "无研究会话。试试「研究 <主题>」。"}
-                </span>
-              </div>
+              </>
             )}
           </div>
 

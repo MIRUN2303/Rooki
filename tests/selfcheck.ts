@@ -37,6 +37,7 @@ const rs = await import("../src/research");
 const cur = await import("../src/cursor");
 const apps = await import("../src/apps");
 const fileCmd = await import("../src/files");
+const gl = await import("../src/goal");
 const vc = await import("../src/voice");
 
 /* ---- location: "Locate Sri Shakti Theatre, Tirupur" must resolve to
@@ -312,6 +313,9 @@ assert(apps.parseAppPhrase("switch to spotify")?.tool === "app.focus", "app focu
 assert(apps.parseAppPhrase("what apps are open")?.tool === "app.list", "app list phrase");
 assert(apps.parseAppPhrase("open the research tab") === null, "panel phrase is not treated as desktop app");
 assert(apps.parseAppPhrase("open https://example.com") === null, "url is not treated as app");
+assert(apps.parseAppPhrase("open chrome and go to example.com") === null, "compound computer task goes to the AI loop");
+assert(apps.parseAppPhrase("open chrome and go to youtube") === null, "compound open+go task is not a single app.open");
+assert(tl.toolByName("computer.use") && tl.CATALOG.includes("computer.use"), "computer.use loop tool is registered and advertised to the brain");
 assert(apps.parseAppPhrase("show research on climate") === null, "research phrase not hijacked");
 
 /* ---- system file/folder command parsing + tools ---- */
@@ -411,5 +415,198 @@ queuedUtt.onend?.();
 assert(queuedEnds === 1 && !vc.isSpeaking(), "queued speech completion fires");
 assert(vc.looksLikeSpokenEcho("I paused the music", "I paused the music for you") === true, "own speech echo ignored");
 assert(vc.looksLikeSpokenEcho("stop", "I paused the music for you") === false, "short interrupt not treated as echo");
+
+/* ---- goal engine: parse, safety gate, fresh-screen done proof, draw pipeline ---- */
+const gDraw = gl.parseGoalCommand("draw a house");
+assert(gDraw?.kind === "draw" && gDraw.goal === "house", "draw goal parse");
+assert(gl.parseGoalCommand("paint me a cat")?.goal === "cat", "paint goal parse");
+assert(gl.parseGoalCommand("order a pizza")?.kind === "order", "order goal parse");
+assert(gl.parseGoalCommand("buy headphones")?.kind === "order", "buy goal parse");
+assert(gl.parseGoalCommand("goal: open notepad and type hello")?.kind === "computer", "explicit goal parse");
+assert(gl.parseGoalCommand("goal: draw a tree")?.kind === "draw", "nested explicit draw goal");
+assert(gl.parseGoalCommand("how do I draw a house") === null, "question not hijacked as goal");
+assert(gl.parseGoalCommand("order of operations") === null, "order-of phrase not hijacked");
+assert(gl.parseGoalCommand("tell me a joke") === null, "unrelated phrase not a goal");
+assert(gl.riskyAction({ tool: "cursor.click", args: { name: "Place order" } }) !== null, "place order gated");
+assert(gl.riskyAction({ tool: "cursor.click", args: { name: "Buy Now" } }) !== null, "buy now gated");
+assert(gl.riskyAction({ tool: "cursor.click", args: { name: "Add to cart" } }) === null, "add to cart allowed");
+assert(gl.riskyAction({ tool: "files.delete", args: { path: "x" } }) !== null, "delete gated");
+assert(gl.riskyAction({ tool: "keyboard.type", args: { text: "place order" } }) !== null, "typed purchase gated");
+assert(gl.observationContains({ activeWindow: "Shop", text: "Order confirmed #123", elements: [] }, "order confirmed"), "done evidence found");
+assert(!gl.observationContains({ activeWindow: "Shop", text: "Cart", elements: [] }, "order confirmed"), "absent evidence rejected");
+
+const fallback = gl.fallbackStrokes("a house");
+assert(fallback.length >= 8, "house fallback strokes");
+assert(fallback.every((s) => s.points.every((p) => p[0] >= 0 && p[0] <= 100 && p[1] >= 0 && p[1] <= 100)), "strokes normalized 0-100");
+const norm = gl.normalizeStrokes({ strokes: [{ color: "#f00", width: 99, points: [[10, 10], [200, -5]] }] });
+assert(norm.length === 1 && norm[0].width === 24 && norm[0].points[1][0] === 100 && norm[0].points[1][1] === 0, "stroke clamping");
+
+interface LoopObs {
+  activeWindow: string;
+  text: string;
+  elements: { name?: string; type?: string; x?: number; y?: number }[];
+}
+const obsList: LoopObs[] = [
+  { activeWindow: "Store", text: "Search", elements: [{ name: "Search", type: "Edit", x: 5, y: 5 }] },
+  { activeWindow: "Store", text: "Item found", elements: [{ name: "Add to cart", type: "Button", x: 20, y: 20 }] },
+  { activeWindow: "Store", text: "Cart has item", elements: [{ name: "Place order", type: "Button", x: 30, y: 30 }] },
+  { activeWindow: "Store", text: "Order confirmed #42", elements: [{ name: "Order confirmed #42", type: "Text" }] },
+];
+let stage = 0;
+const acts: string[] = [];
+const decisions = [
+  { type: "act" as const, action: { tool: "keyboard.type", args: { text: "widget" } } },
+  { type: "act" as const, action: { tool: "cursor.click", args: { name: "Add to cart" } } },
+  { type: "act" as const, action: { tool: "cursor.click", args: { name: "Place order" } } },
+  { type: "done" as const, summary: "Ordered widget", evidence: "Order confirmed #42" },
+];
+const loopSession = { goal: "order a widget", kind: "order" as const, history: [], pending: null, cancelled: false };
+const io = {
+  observe: async () => obsList[Math.min(stage, obsList.length - 1)],
+  act: async (a: { tool: string; args: Record<string, unknown> }) => {
+    acts.push(`${a.tool}:${JSON.stringify(a.args)}`);
+    stage++;
+    return { ok: true, summary: "acted" };
+  },
+  decide: async () => decisions.shift() ?? { type: "fail" as const, reason: "no decision left" },
+};
+const o1 = await gl.runGoal(loopSession, io);
+assert(o1.status === "needs-confirm" && o1.reason.includes("Place order"), "purchase click pauses for confirmation");
+assert(acts.length === 2 && !acts.some((a) => a.includes("Place order")), "risky click not executed before confirmation");
+assert(loopSession.pending?.action.tool === "cursor.click", "pending action stored");
+const o2 = await gl.runGoal(loopSession, io, { confirmPending: true });
+assert(o2.status === "done" && o2.summary === "Ordered widget", "goal finishes after confirmation with visible evidence");
+assert(acts.length === 3 && acts[2].includes("Place order"), "pending click executed once after confirmation");
+assert(loopSession.history.length === 3 && loopSession.history.every((s) => s.seen), "each action verified against fresh screen");
+
+const cancelSession = { goal: "x", kind: "computer" as const, history: [], pending: null, cancelled: true };
+const cancelOut = await gl.runGoal(cancelSession, {
+  ...io,
+  observe: async () => {
+    throw new Error("should not observe after cancel");
+  },
+});
+assert(cancelOut.status === "cancelled", "cancelled goal stops immediately");
+
+/* when the AI returns an unusable decision, the loop re-reads the screen and asks it again */
+let retryObserves = 0;
+let retryDecides = 0;
+const retrySession = { goal: "go to example.com in chrome", kind: "computer" as const, history: [], pending: null, cancelled: false };
+const retryOut = await gl.runGoal(retrySession, {
+  observe: async () => {
+    retryObserves++;
+    return { activeWindow: "Chrome", text: "Chrome", elements: [] };
+  },
+  act: async () => ({ ok: true }),
+  decide: async () => {
+    retryDecides++;
+    if (retryDecides === 1) return { type: "fail", reason: "the model did not return a usable action" };
+    return { type: "done", summary: "Google is open", evidence: "Chrome" };
+  },
+});
+assert(retryOut.status === "done" && retryDecides === 2 && retryObserves >= 2, "unusable decision re-reads the screen and lets the AI decide again");
+
+let painted: { title: string; ref?: string; strokes: unknown[] } | null = null;
+const drawOut = await gl.drawGoal("a house", {} as never, {
+  findReference: async () => ({ url: "https://example.test/house.jpg", thumb: "", title: "House drawing" }),
+  strokes: async () => gl.fallbackStrokes("house"),
+  paint: async (p) => {
+    painted = p;
+    return { ok: true, drawn: p.strokes.length, imageDataUrl: "data:image/jpeg;base64,AA" };
+  },
+});
+assert(drawOut.ok && painted && painted.ref === "https://example.test/house.jpg", "drawing uses researched reference");
+assert(painted && Array.isArray(painted.strokes) && painted.strokes.length >= 8, "drawing paints real strokes");
+
+/* ---- calendar sub-tabs route to the scheduler, never to app.open ---- */
+const monthlyCal = ui.parseUiPhrase("open the monthly calendar");
+assert(monthlyCal?.target === "calendar" && monthlyCal.view === "month", "monthly calendar phrase opens month view");
+assert(ui.parseUiPhrase("show my reminders")?.view === "reminders", "reminders phrase opens reminders list");
+assert(ui.parseUiPhrase("open my schedules list")?.view === "schedules", "schedules list phrase opens schedules list");
+assert(ui.parseUiPhrase("switch to day view")?.view === "day", "day view phrase opens day view");
+assert(ui.parseUiCommand({ action: "show", target: "monthly calendar" })?.view === "month", "structured monthly calendar command carries view");
+assert(apps.parseAppPhrase("open the monthly calendar") === null, "monthly calendar is not treated as a desktop app");
+assert(apps.parseAppPhrase("show my reminders") === null, "reminders list is not treated as a desktop app");
+
+/* ---- brand images: official website first ---- */
+const brandPhrase = ui.parseImagePhrase("bring it from their website");
+assert(brandPhrase?.fromWebsite === true, "follow-up website phrase flagged as from-website");
+assert(ui.parseImagePhrase("show images from Acme's official website")?.query === "Acme", "official website phrase extracts brand");
+const sitePick = rs.pickOfficialSite("Acme company", [
+  mkSrc("Acme - Wikipedia", "https://en.wikipedia.org/wiki/Acme_Corporation"),
+  mkSrc("Acme on Instagram", "https://www.instagram.com/acmecorp"),
+  mkSrc("Acme | Home", "https://www.acme.com/"),
+]);
+assert(sitePick === "https://www.acme.com/", "official site picker prefers the brand's own domain");
+
+/* ---- travel reminders link to the map ---- */
+const directPlace = sc.taskPlace({ title: "Meet at office", description: "Location: Marina Beach (13.0500, 80.2824)" });
+assert(directPlace?.latitude === 13.05 && directPlace.longitude === 80.2824 && directPlace.name === "Marina Beach", "taskPlace reads stored coordinates");
+const travelPlace = sc.taskPlace({ title: "Remind me to travel to Coimbatore", description: "" });
+assert(travelPlace?.query === "Coimbatore", "travel reminder derives a map place query from the title");
+assert(sc.taskPlace({ title: "Call mom", description: "" }) === null, "non-travel reminder has no map link");
+assert(sc.travelPlaceName("Leave for Coimbatore at 5 pm") === "Coimbatore", "travelPlaceName reads leave-for phrasing");
+assert(sc.travelPlaceName("Remind me to go to Coimbatore for a meeting") === "Coimbatore", "travelPlaceName strips purpose clause");
+const metaPlace = sc.taskPlace({
+  title: "Reminder",
+  description: "",
+  metadata: { place: { name: "Coimbatore", latitude: 11.0168, longitude: 76.9558 } },
+});
+assert(metaPlace?.name === "Coimbatore" && metaPlace.latitude === 11.0168, "taskPlace reads enriched metadata place");
+const travelTask = sc.createTask({
+  title: "Travel to Coimbatore",
+  trigger: { kind: "once", inMinutes: 120 },
+  metadata: {
+    place: { name: "Coimbatore", query: "Coimbatore", latitude: 11.0168, longitude: 76.9558 },
+    travel: { origin: { latitude: 13.0827, longitude: 80.2707 }, distanceMeters: 32000, durationSeconds: 2880, bufferMin: 10 },
+  },
+}).task;
+assert(sc.travelSummary(travelTask) === "32 km · 48 min", `travelSummary formats distance and ETA (${sc.travelSummary(travelTask)})`);
+assert(
+  sc.leaveByFor(travelTask) === travelTask.nextRunAt! - (2880 + 600) * 1000,
+  "leaveByFor subtracts drive time + buffer from the reminder time"
+);
+assert(sc.notificationMessage(travelTask) === undefined, "travel reminder toast relies on its map card, not raw coords");
+const leadTask = { ...travelTask, metadata: { ...travelTask.metadata, role: "lead" } };
+assert(
+  (sc.notificationMessage(leadTask) ?? "") === "Time to leave · 32 km · 48 min",
+  "leave heads-up speaks the route summary"
+);
+assert(sc.travelPlaceName("Call mom") === null, "non-travel title yields no place");
+sc.cancelTask(travelTask.id);
+
+/* ---- direct locate parsing: no research detour, no false positives ---- */
+const eng = await import("../src/engine");
+assert(eng.parseLocatePhrase("locate Eiffel Tower") === "Eiffel Tower", "locate X parses");
+assert(eng.parseLocatePhrase("where is Coimbatore?") === "Coimbatore", "where is X parses");
+assert(eng.parseLocatePhrase("show Marine Beach on the map") === "Marine Beach", "show X on the map parses");
+assert(eng.parseLocatePhrase("I'm in Chennai") === "Chennai", "I'm in X parses");
+assert(eng.parseLocatePhrase("remind me to travel to Coimbatore at 5") === null, "reminder text is not a locate command");
+assert(eng.parseLocatePhrase("Call mom") === null, "plain chat is not a locate command");
+
+/* ---- map routing profiles and distance math ---- */
+assert(li.routeProfiles("walking")[0] === "foot" && li.routeProfiles("cycling")[0] === "bike", "route profiles map travel modes");
+const meters = li.haversineMeters({ latitude: 13.0827, longitude: 80.2707 }, { latitude: 13.0827, longitude: 80.2807 });
+assert(meters > 1000 && meters < 1200, `haversine sanity (${meters})`);
+
+/* ---- boot progress is bounded to 100 and settles honestly ---- */
+const bs = await import("../src/BootScreen");
+const bootChecks: import("../src/BootScreen").Check[] = [
+  { id: "ui", label: "UI", weight: 6, state: "ok" },
+  { id: "stt", label: "STT", weight: 88, state: "running" },
+  { id: "tts", label: "TTS", weight: 6, state: "ok" },
+];
+const bootMid = bs.bootTarget(bootChecks, "loading_weights");
+assert(bootMid > 12 && bootMid < 100, `boot mid-progress in range (${bootMid})`);
+const bootAllOk = bs.bootTarget(
+  bootChecks.map((c) => ({ ...c, state: c.state === "running" ? "ok" : c.state })),
+  "ready"
+);
+assert(bootAllOk === 100, "boot settles at exactly 100");
+assert(bs.bootTarget([{ id: "u", label: "U", weight: 500, state: "ok" }], "ready") <= 100, "boot never exceeds 100");
+assert(
+  bs.bootTarget(bootChecks.map((c) => ({ ...c, state: c.state === "running" ? "degraded" : c.state })), "loading_weights") === 100,
+  "degraded boot still completes at 100"
+);
 
 console.log("selfcheck OK");

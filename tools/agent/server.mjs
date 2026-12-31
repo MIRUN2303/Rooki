@@ -18,9 +18,22 @@ const PORT = 8766;
    page. Inner text of the rendered page is returned (JS-heavy sites work). */
 let browser = null;
 
-async function getBrowser() {
+/* Use bundled Playwright Chromium when present, then installed Chrome/Edge. */
+async function launchChromium(opts) {
   const { chromium } = await import("playwright");
-  if (!browser || !browser.isConnected()) browser = await chromium.launch({ headless: true });
+  let lastErr = null;
+  for (const channel of [undefined, "chrome", "msedge"]) {
+    try {
+      return await chromium.launch(channel ? { ...opts, channel } : opts);
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr;
+}
+
+async function getBrowser() {
+  if (!browser || !browser.isConnected()) browser = await launchChromium({ headless: true });
   return browser;
 }
 
@@ -108,6 +121,155 @@ async function pageImages(target, query) {
     }
   } catch (e) {
     return { ok: false, url: target, error: e?.message ?? String(e), images: [] };
+  }
+}
+
+/* ---------------- ROOKI Paint: local painting site + real mouse drawing ----------------
+   A tiny canvas studio served at /paint. The goal engine opens it in a visible
+   browser window and paints strokes through Playwright mouse input, so the
+   drawing is produced by real browser interaction on a real page. */
+const PAINT_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<title>ROOKI Paint</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:"Segoe UI",system-ui,sans-serif;background:#0f1420;color:#e6edff;height:100vh;display:flex;flex-direction:column;overflow:hidden}
+  header{display:flex;align-items:center;gap:12px;padding:12px 18px;background:#151c2d;border-bottom:1px solid #25314d}
+  .dot{width:10px;height:10px;border-radius:50%;background:#60a5fa;box-shadow:0 0 12px #60a5fa}
+  h1{font-size:15px;letter-spacing:.08em}
+  #title{font-size:13px;color:#9db4dd;margin-left:8px}
+  main{flex:1;display:flex;min-height:0;gap:14px;padding:14px}
+  .stage{flex:1;display:grid;place-items:center;background:#141a29;border:1px solid #263352;border-radius:14px;min-width:0}
+  canvas{background:#fff;border-radius:10px;box-shadow:0 12px 40px rgba(0,0,0,.45);max-width:100%;max-height:100%}
+  aside{width:230px;background:#141a29;border:1px solid #263352;border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:10px}
+  aside h2{font-size:11px;letter-spacing:.14em;color:#8ba4d4;text-transform:uppercase}
+  #ref{width:100%;height:170px;object-fit:contain;background:#0c1220;border-radius:8px;border:1px solid #263352}
+  #reflink{font-size:11px;color:#7f97c4;word-break:break-all}
+  .tools{display:flex;gap:8px;align-items:center;font-size:12px;color:#9db4dd}
+  .swatch{width:18px;height:18px;border-radius:50%;border:2px solid #fff}
+</style></head><body>
+<header><span class="dot"></span><h1>ROOKI PAINT</h1><span id="title"></span></header>
+<main>
+  <div class="stage"><canvas id="c" width="900" height="620"></canvas></div>
+  <aside>
+    <h2>Reference</h2>
+    <img id="ref" alt="reference" />
+    <div id="reflink"></div>
+    <h2>Studio</h2>
+    <div class="tools"><span class="swatch" style="background:#1e293b"></span> ink brush</div>
+    <div class="tools"><span class="swatch" style="background:#e11d48"></span> accent brush</div>
+    <div id="status" class="tools">ready</div>
+  </aside>
+</main>
+<script>
+  const c = document.getElementById("c");
+  const ctx = c.getContext("2d");
+  ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, c.width, c.height);
+  ctx.lineCap = "round"; ctx.lineJoin = "round";
+  const params = new URLSearchParams(location.search);
+  document.getElementById("title").textContent = params.get("title") || "";
+  const refUrl = params.get("ref") || "";
+  const refImg = document.getElementById("ref");
+  if (refUrl) { refImg.src = refUrl; document.getElementById("reflink").textContent = refUrl; }
+  else { refImg.style.display = "none"; document.getElementById("reflink").textContent = "No reference image"; }
+  let down = false, color = "#1e293b", width = 4;
+  function pos(e) {
+    const r = c.getBoundingClientRect();
+    return { x: (e.clientX - r.left) * c.width / r.width, y: (e.clientY - r.top) * c.height / r.height };
+  }
+  window.__rookiSetBrush = (col, w) => { color = col || color; width = Math.max(1, Math.min(24, Number(w) || width)); };
+  window.__rookiClear = () => { ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, c.width, c.height); };
+  c.addEventListener("pointerdown", (e) => {
+    down = true; c.setPointerCapture?.(e.pointerId);
+    const p = pos(e); ctx.strokeStyle = color; ctx.lineWidth = width; ctx.beginPath(); ctx.moveTo(p.x, p.y);
+  });
+  c.addEventListener("pointermove", (e) => {
+    if (!down) return;
+    const p = pos(e); ctx.lineTo(p.x, p.y); ctx.stroke();
+  });
+  const up = () => { down = false; document.getElementById("status").textContent = "painted"; };
+  c.addEventListener("pointerup", up);
+  c.addEventListener("pointercancel", up);
+</script></body></html>`;
+
+let paintBrowser = null;
+let paintHeadless = false;
+
+async function getPaintPage(url) {
+  const alive = paintBrowser && paintBrowser.isConnected();
+  if (alive) {
+    const page = paintBrowser.contexts()[0]?.pages()[0];
+    if (page && !page.isClosed()) {
+      await page.goto(url, { waitUntil: "load", timeout: 20000 });
+      return page;
+    }
+  }
+  try {
+    if (!paintHeadless) paintBrowser = await launchChromium({ headless: false, args: ["--window-size=1140,840"] });
+    else paintBrowser = await launchChromium({ headless: true });
+  } catch (e) {
+    /* headed launch can fail on a headless session - keep drawing headless */
+    paintHeadless = true;
+    paintBrowser = await launchChromium({ headless: true });
+  }
+  const ctx = await paintBrowser.newContext({ viewport: { width: 1100, height: 800 } });
+  const page = await ctx.newPage();
+  await page.goto(url, { waitUntil: "load", timeout: 20000 });
+  return page;
+}
+
+function cleanStrokes(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const s of raw.slice(0, 40)) {
+    if (!s || !Array.isArray(s.points)) continue;
+    const pts = [];
+    for (const p of s.points.slice(0, 60)) {
+      let x, y;
+      if (Array.isArray(p)) { x = Number(p[0]); y = Number(p[1]); }
+      else if (p && typeof p === "object") { x = Number(p.x); y = Number(p.y); }
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      pts.push([Math.max(0, Math.min(100, x)), Math.max(0, Math.min(100, y))]);
+    }
+    if (pts.length < 2) continue;
+    const color = /^#[0-9a-f]{3,8}$/i.test(String(s.color || "")) ? String(s.color) : "#1e293b";
+    const width = Math.max(1, Math.min(24, Number(s.width) || 4));
+    out.push({ color, width, points: pts });
+  }
+  return out;
+}
+
+async function paintDrawing({ title, ref, strokes }) {
+  const clean = cleanStrokes(strokes);
+  if (!clean.length) return { ok: false, error: "no valid strokes", drawn: 0 };
+  const q = new URLSearchParams();
+  if (title) q.set("title", String(title).slice(0, 120));
+  if (ref) q.set("ref", String(ref).slice(0, 500));
+  const url = `http://127.0.0.1:${PORT}/paint?${q.toString()}`;
+  try {
+    const page = await getPaintPage(url);
+    await page.waitForTimeout(350);
+    const box = await page.locator("#c").boundingBox();
+    if (!box) return { ok: false, error: "canvas not found", drawn: 0 };
+    const toPx = ([nx, ny]) => [box.x + (box.width * nx) / 100, box.y + (box.height * ny) / 100];
+    let drawn = 0;
+    for (const st of clean) {
+      await page.evaluate(([col, w]) => window.__rookiSetBrush?.(col, w), [st.color, st.width]);
+      const [x0, y0] = toPx(st.points[0]);
+      await page.mouse.move(x0, y0);
+      await page.mouse.down();
+      for (let i = 1; i < st.points.length; i++) {
+        const [x, y] = toPx(st.points[i]);
+        await page.mouse.move(x, y, { steps: 3 });
+      }
+      await page.mouse.up();
+      drawn++;
+      await page.waitForTimeout(35);
+    }
+    await page.waitForTimeout(250);
+    const shot = await page.screenshot({ type: "jpeg", quality: 82 });
+    return { ok: true, drawn, title: title || "", imageDataUrl: `data:image/jpeg;base64,${shot.toString("base64")}` };
+  } catch (e) {
+    return { ok: false, error: e?.message ?? String(e), drawn: 0 };
   }
 }
 
@@ -296,6 +458,8 @@ const TOOLS = new Set([
   "cursor.click",
   "cursor.scroll",
   "cursor.drag",
+  "keyboard.type",
+  "keyboard.press",
   "screen.look",
 ]);
 
@@ -320,10 +484,11 @@ function run(tool, args) {
         resolve({ ok: false, error: "agent-ps missing: " + (priorErr?.message ?? e.message) });
       });
       child.on("close", (code) => {
-        const line = out.trim().split(/\r?\n/).pop();
+        const line = out.trim().replace(/^\uFEFF/, "").split(/\r?\n/).pop();
         if (line && line.startsWith("{")) {
           try {
-            return resolve(JSON.parse(line));
+            /* some UIA element names contain raw control chars - scrub them */
+            return resolve(JSON.parse(line.replace(/[\u0000-\u001F]/g, " ")));
           } catch {
             /* fall through */
           }
@@ -344,6 +509,19 @@ createServer(async (req, res) => {
   if (req.method === "GET" && url.pathname === "/ping") {
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify({ ok: true, port: PORT }));
+  }
+  if (req.method === "GET" && url.pathname === "/paint") {
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    return res.end(PAINT_HTML);
+  }
+  if (req.method === "POST" && url.pathname === "/paint/draw") {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    let payload = {};
+    try { payload = JSON.parse(body); } catch { /* handled below */ }
+    const result = await paintDrawing(payload || {});
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify(result));
   }
   if (req.method === "POST" && url.pathname === "/web/crawl") {
     let body = "";

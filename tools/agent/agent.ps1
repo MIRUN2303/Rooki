@@ -22,7 +22,27 @@ using System.Text;
 using System.Runtime.InteropServices;
 public static class Native {
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
+  [StructLayout(LayoutKind.Sequential)] public struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+  [StructLayout(LayoutKind.Sequential)] public struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+  [StructLayout(LayoutKind.Explicit)] public struct INPUTUNION { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
+  [StructLayout(LayoutKind.Sequential)] public struct INPUT { public uint type; public INPUTUNION u; }
+  [DllImport("user32.dll", SetLastError = true)] public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+  public static void TypeUnicode(string text) {
+    int size = Marshal.SizeOf(typeof(INPUT));
+    foreach (char ch in text) {
+      INPUT[] k = new INPUT[2];
+      k[0].type = 1; k[1].type = 1;
+      if (ch == '\r' || ch == '\n') { k[0].u.ki.wVk = 0x0D; k[1].u.ki.wVk = 0x0D; k[1].u.ki.dwFlags = 0x0002; }
+      else if (ch == '\t') { k[0].u.ki.wVk = 0x09; k[1].u.ki.wVk = 0x09; k[1].u.ki.dwFlags = 0x0002; }
+      else {
+        k[0].u.ki.wScan = (ushort)ch; k[0].u.ki.dwFlags = 0x0004;
+        k[1].u.ki.wScan = (ushort)ch; k[1].u.ki.dwFlags = 0x0004 | 0x0002;
+      }
+      SendInput(2, k, size);
+      System.Threading.Thread.Sleep(5);
+    }
+  }
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int cmd);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
@@ -296,6 +316,60 @@ function Test-SafeDeletePath($p) {
     }
     return $true
   } catch { return $false }
+}
+# ---------- keyboard (type + press keys on the focused window) ----------
+function Send-Vk([int]$vk, [int]$holdMs = 45) {
+  [Native]::keybd_event([byte]$vk, 0, 0, [UIntPtr]::Zero)
+  Start-Sleep -Milliseconds $holdMs
+  [Native]::keybd_event([byte]$vk, 0, 2, [UIntPtr]::Zero)
+}
+function Get-KeyVk([string]$name) {
+  $k = $name.Trim().ToLower()
+  $map = @{
+    enter = 0x0D; return = 0x0D; tab = 0x09; esc = 0x1B; escape = 0x1B; space = 0x20
+    backspace = 0x08; delete = 0x2E; del = 0x2E; insert = 0x2D; ins = 0x2D
+    up = 0x26; down = 0x28; left = 0x25; right = 0x27
+    pageup = 0x21; pgup = 0x21; pagedown = 0x22; pgdn = 0x22; home = 0x24; end = 0x23
+    minus = 0xBD; equal = 0xBB; comma = 0xBC; period = 0xBE; slash = 0xBF
+    semicolon = 0xBA; apostrophe = 0xDE; bracketleft = 0xDB; backslash = 0xDC
+    bracketright = 0xDD; grave = 0xC0
+  }
+  if ($map.ContainsKey($k)) { return [int]$map[$k] }
+  if ($k -match '^f([1-9]|1[0-2])$') { return 0x70 + ([int]$Matches[1] - 1) }
+  if ($k.Length -eq 1) {
+    $c = [int][char]($k.ToUpper()[0])
+    if (($c -ge 48 -and $c -le 57) -or ($c -ge 65 -and $c -le 90)) { return $c }
+    $punct = @{ '-' = 0xBD; '=' = 0xBB; ',' = 0xBC; '.' = 0xBE; '/' = 0xBF; ';' = 0xBA; "'" = 0xDE; '[' = 0xDB; '\' = 0xDC; ']' = 0xDD; '`' = 0xC0 }
+    if ($punct.ContainsKey($k)) { return [int]$punct[$k] }
+  }
+  return $null
+}
+function Send-KeyCombo([string]$combo) {
+  $parts = @($combo -split '\+' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+  if (-not $parts.Count) { return $false }
+  $mods = @()
+  if ($parts.Count -gt 1) {
+    foreach ($p in $parts[0..($parts.Count - 2)]) {
+      switch ($p.ToLower()) {
+        'ctrl' { $mods += 0x11 }
+        'control' { $mods += 0x11 }
+        'shift' { $mods += 0x10 }
+        'alt' { $mods += 0x12 }
+        'win' { $mods += 0x5B }
+        'meta' { $mods += 0x5B }
+        default { return $false }
+      }
+    }
+  }
+  $vk = Get-KeyVk $parts[-1]
+  if ($null -eq $vk) { return $false }
+  foreach ($m in $mods) { [Native]::keybd_event([byte]$m, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 25 }
+  Send-Vk ([int]$vk)
+  for ($i = $mods.Count - 1; $i -ge 0; $i--) {
+    [Native]::keybd_event([byte]$mods[$i], 0, 2, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 20
+  }
+  return $true
 }
 function Search-Files($roots, $pattern, $max = 25, $maxDepth = 5, $excludeNames = $null, [int]$budgetMs = 9000) {
   $results = New-Object System.Collections.ArrayList
@@ -977,6 +1051,29 @@ switch ($tool) {
     $cur = [Native]::Pos()
     $ok = ([Math]::Abs([int]$cur[0] - $bx) -le 3 -and [Math]::Abs([int]$cur[1] - $by) -le 3)
     Out-J ([ordered]@{ ok = $ok; data = [ordered]@{ x1 = $ax; y1 = $ay; x2 = $bx; y2 = $by }; verified = $ok; error = if ($ok) { $null } else { "drag ended at ($($cur[0]),$($cur[1]))" } })
+  }
+  "keyboard.type" {
+    $text = Arg-Value $args_ @('text', 'value', 'content', 'string', 'query')
+    if ($null -eq $text) {
+      $p = $args_.PSObject.Properties['text']
+      if ($null -ne $p -and $null -ne $p.Value) { $text = "$($p.Value)" }
+    }
+    if ($null -eq $text) { Fail "keyboard.type needs text" $false }
+    $text = "$text"
+    try {
+      [Native]::TypeUnicode($text)
+    } catch {
+      Fail "could not type text: $($_.Exception.Message)" $false
+    }
+    Start-Sleep -Milliseconds 80
+    Out-J ([ordered]@{ ok = $true; data = [ordered]@{ action = "typed"; chars = $text.Length }; verified = $true })
+  }
+  "keyboard.press" {
+    $key = "$(Arg-Value $args_ @('key', 'keys', 'combo', 'shortcut', 'press'))".Trim()
+    if (-not $key) { Fail "keyboard.press needs key" $false }
+    if (-not (Send-KeyCombo $key)) { Fail "unknown key: $key" $false }
+    Start-Sleep -Milliseconds 90
+    Out-J ([ordered]@{ ok = $true; data = [ordered]@{ action = "pressed"; key = $key }; verified = $true })
   }
   "screen.look" {
     $sz = [Native]::ScreenSize(); $w = [int]$sz[0]; $h = [int]$sz[1]

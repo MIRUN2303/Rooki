@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import Background from "./Background";
 import VoiceCore from "./VoiceCore";
-import { ResearchPanel, DataPanel, ImagePanel, type LogEntry } from "./Panels";
+import { ResearchPanel, DataPanel, ImagePanel, type LogEntry, type ResearchView } from "./Panels";
 import { ChatPanel } from "./Chat";
 import {
   audio,
@@ -38,6 +38,7 @@ import {
   rememberPayload,
   openPayload,
   mapPayload,
+  parseLocatePhrase,
   bi,
   type Bi,
   type ChartData,
@@ -108,13 +109,29 @@ import DailyBriefing, {
   type SystemStatusItem,
 } from "./DailyBriefing";
 import { getCurrentLocation, getWeather } from "./weather";
-import MapPanel from "./MapPanel";
+import MapPanel, { type MapSeed } from "./MapPanel";
 import { parseCursorPhrase } from "./cursor";
 import { parseAppPhrase } from "./apps";
 import { parseFilePhrase } from "./files";
 import {
+  parseGoalCommand,
+  isGoalConfirm,
+  isGoalCancel,
+  runGoal,
+  drawGoal,
+  decideGoal,
+  cancelGoal,
+  type GoalSession,
+  type GoalKind,
+  type GoalObservation,
+  type GoalAction,
+  type GoalStep,
+  type GoalOutcome,
+} from "./goal";
+import {
   parseImagePhrase,
   parseUiPhrase,
+  type SchedulerView,
   type UiCommand,
   type UiResult,
   type UiState,
@@ -148,7 +165,7 @@ export default function App() {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [researchOpen, setResearchOpen] = useState(false);
   const [researchActive, setResearchActive] = useState(false);
-  const [researchExpanded, setResearchExpanded] = useState(false);
+  const [researchView, setResearchView] = useState<ResearchView>("research");
   const [result, setResult] = useState<ResearchResult | null>(null);
   const [images, setImages] = useState<ImageRef[]>([]);
   const [imageLinks, setImageLinks] = useState<ImageRef[]>([]);
@@ -164,8 +181,9 @@ export default function App() {
   const [trace, setTrace] = useState<TurnTrace[]>([]);
   const [debugOpen, setDebugOpen] = useState(false);
   const [schedOpen, setSchedOpen] = useState(false);
-  const [schedListHint, setSchedListHint] = useState(0);
+  const [schedHint, setSchedHint] = useState<{ view?: SchedulerView; n: number }>({ n: 0 });
   const [mapOpen, setMapOpen] = useState(false);
+  const [mapSeed, setMapSeed] = useState<MapSeed | null>(null);
   const [showBriefing, setShowBriefing] = useState(false);
   const [briefingData, setBriefingData] = useState<BriefingData | null>(null);
 
@@ -210,6 +228,7 @@ export default function App() {
   const chatListRef = useRef<HTMLDivElement>(null);
   const turnRef = useRef(false);
   const pendingRef = useRef<string[]>([]);
+  const goalRef = useRef<GoalSession | null>(null);
   const lastUserRef = useRef<string>("");
   const lastResearchRef = useRef<ResearchResult | null>(null);
   const sessionNotesRef = useRef<string[]>([]);
@@ -224,6 +243,13 @@ export default function App() {
     window.rookiDesktop?.setFloatingState(s);
   };
 
+  /* stream mic/voice amplitude to the minimized card's audio wave rings */
+  useEffect(() => {
+    if (!window.rookiDesktop?.floatingAudio) return;
+    const id = window.setInterval(() => window.rookiDesktop?.floatingAudio?.(audio.amplitude), 50);
+    return () => window.clearInterval(id);
+  }, []);
+
   const pushMsg = (m: Omit<Message, "id">) =>
     setMessages((prev) => [...prev, { ...m, id: ++msgId }]);
 
@@ -233,11 +259,11 @@ export default function App() {
     window.rookiDesktop?.conversation({ user, rooki, state });
   };
 
-  /* after a verified external-app launch, ROOKI steps into floating mini
-     mode so the freshly opened app gets the screen (Part 4/5) */
+  /* after a verified external-app launch, ROOKI steps into the minimized
+     card so the freshly opened app gets the screen (Part 4/5) */
   const toolEvent = (name: string, res: ToolResult) => {
     if (name === "app.open" && res.ok && res.verified !== false) {
-      window.rookiDesktop?.windowMode("floating");
+      window.rookiDesktop?.windowMode("minimized");
     }
   };
 
@@ -383,22 +409,64 @@ export default function App() {
     applyMemoryDecay();
   }, [booted]);
 
-  /* tools open panels contextually (scheduler / map) */
+  /* tools open panels contextually (scheduler / map); map events are buffered
+     here so they survive the panel mounting on the same tick */
   useEffect(() => {
-    const onSched = (e: Event) => {
-      setSchedOpen(true);
-      setStackTab("sched");
-      if ((e as CustomEvent).detail?.view === "list") setSchedListHint((n) => n + 1);
-    };
-    const onMap = () => {
+    let mapSeq = 0;
+    const openMap = () => {
       setMapOpen(true);
       setStackTab("map");
     };
+    const onSched = (e: Event) => {
+      const view = (e as CustomEvent).detail?.view as string | undefined;
+      setSchedOpen(true);
+      setStackTab("sched");
+      if (view) {
+        const v: SchedulerView = view === "list" ? "reminders" : (view as SchedulerView);
+        setSchedHint((h) => ({ view: v, n: h.n + 1 }));
+      }
+    };
+    const onMap = () => openMap();
+    const onLocate = (e: Event) => {
+      const d = (e as CustomEvent).detail ?? {};
+      setMapSeed({
+        id: ++mapSeq,
+        kind: "locate",
+        query: String(d.query ?? ""),
+        results: Array.isArray(d.results) ? d.results : [],
+        origin: d.origin ?? null,
+      });
+      openMap();
+    };
+    const onRoute = (e: Event) => {
+      const d = (e as CustomEvent).detail;
+      if (!d) return;
+      setMapSeed({ ...d, id: ++mapSeq, kind: "route" });
+      openMap();
+    };
+    const onPlace = (e: Event) => {
+      const d = (e as CustomEvent).detail ?? {};
+      setMapSeed({
+        id: ++mapSeq,
+        kind: "place",
+        query: d.query ? String(d.query) : undefined,
+        name: d.name ? String(d.name) : undefined,
+        latitude: typeof d.latitude === "number" ? d.latitude : undefined,
+        longitude: typeof d.longitude === "number" ? d.longitude : undefined,
+      });
+      openMap();
+    };
     window.addEventListener("rooki-scheduler-open", onSched);
     window.addEventListener("rooki-map-open", onMap);
+    window.addEventListener("rooki-map-locate", onLocate);
+    window.addEventListener("rooki-map-route", onRoute);
+    window.addEventListener("rooki-map-place", onPlace);
     return () => {
       window.removeEventListener("rooki-scheduler-open", onSched);
       window.removeEventListener("rooki-map-open", onMap);
+      window.removeEventListener("rooki-map-locate", onLocate);
+      window.removeEventListener("rooki-map-route", onRoute);
+      window.removeEventListener("rooki-map-place", onPlace);
     };
   }, []);
 
@@ -437,6 +505,7 @@ export default function App() {
           case "calendar":
             next.schedOpen = true;
             next.stackTab = "sched";
+            if (d.command?.view) setSchedHint((h) => ({ view: d.command!.view, n: h.n + 1 }));
             return null;
           case "map":
             next.mapOpen = true;
@@ -533,7 +602,19 @@ export default function App() {
       else if (action === "close") message = target === "all" ? "Closed all panels." : `Closed ${label(target)}.`;
       else if (action === "toggle") message = `${after ? "Opened" : "Closed"} ${label(target)}.`;
       else if (target === "research" || target === "images") message = `Switched to ${label(target)}.`;
-      else if (target === "calendar") message = "Opened the calendar.";
+      else if (target === "calendar") {
+        const v = d.command.view;
+        message =
+          v === "month"
+            ? "Opened the monthly calendar."
+            : v === "day"
+              ? "Opened the day view."
+              : v === "reminders"
+                ? "Opened your reminders."
+                : v === "schedules"
+                  ? "Opened your schedules."
+                  : "Opened the calendar.";
+      }
       else if (target === "map") message = "Opened the map.";
       else if (target === "settings") message = "Opened settings.";
       else if (target === "chart") message = "Showing the chart.";
@@ -991,7 +1072,7 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
     if (busyRef.current && !silent) return null;
     busyRef.current = true;
     const seq = ++researchSeqRef.current;
-    setResearchExpanded(false);
+    setResearchView("research");
     setResult(null);
     setImages([]);
     setImageLinks([]);
@@ -1008,6 +1089,7 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
       if (seq !== researchSeqRef.current) return;
       setLogs((prev) => [...prev, { time: now(), text, kind }]);
     };
+    onLog(lang === "en" ? `AI understood: ${raw}` : `AI 已理解：${raw}`);
 
     const res = await researchTopic({
       text: raw,
@@ -1041,9 +1123,9 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
     lastResearchRef.current = res;
     setResult(res);
     onLog(lang === "en" ? "Research complete." : "研究完成。", "done");
-    /* show the Images tab immediately (the answer speaks at the same time);
-       images populate asynchronously underneath */
-    setStackTab("images");
+    /* keep the Research tab in front: AI summary first, live process above,
+       source links in their own tab; images still populate asynchronously */
+    setStackTab("research");
     const topicText = loc(res.topic, lang);
     setImageQuery(topicText);
     searchImages(
@@ -1107,8 +1189,9 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
       answer(needsResearchReply(lang));
       return;
     }
-    setResearchExpanded(false);
+    setResearchView("research");
     setResearchOpen(true);
+    setStackTab("research");
     const r = result;
     answerWithData(loc(r.summary, lang), { stats: r.stats });
   };
@@ -1118,8 +1201,9 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
       answer(needsResearchReply(lang));
       return;
     }
-    setResearchExpanded(true);
+    setResearchView("links");
     setResearchOpen(true);
+    setStackTab("research");
     const r = result;
     answerWithData(
       lang === "en" ? "Here are the sources behind the synthesis." : "这是综合背后的来源。",
@@ -1556,6 +1640,53 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
     return Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : null;
   };
 
+  /* iterative goal loop plumbing: real screen reads, real tool actions, model decisions */
+  const makeGoalIO = (raw: string, lang: Lang) => {
+    const deps = () => makeDeps(raw, lang);
+    return {
+      onEvent: (text: string) => pushMsg({ role: "ai", text }),
+      maxSteps: 12,
+      observe: async (): Promise<GoalObservation> => {
+        const r = await executeTool(toolByName("screen.look") as ToolDef, { image: false }, deps());
+        if (!r.ok) return { activeWindow: "", text: "", elements: [] };
+        const d = (r.data ?? {}) as {
+          activeWindow?: string;
+          elements?: { name?: string; type?: string; x?: number; y?: number }[];
+        };
+        const els = Array.isArray(d.elements) ? d.elements : [];
+        return {
+          activeWindow: String(d.activeWindow ?? ""),
+          text: els.map((e) => e.name).filter(Boolean).slice(0, 140).join(" | "),
+          elements: els,
+        };
+      },
+      act: async (action: GoalAction) => {
+        const t = toolByName(action.tool);
+        if (!t) return { ok: false, error: `unknown tool: ${action.tool}` };
+        const r = await executeTool(t, action.args, deps());
+        return { ok: r.ok, summary: r.summary, error: r.error };
+      },
+      decide: (ctx: { goal: string; kind: GoalKind; obs: GoalObservation; history: GoalStep[] }) =>
+        decideGoal(settings, ctx.goal, ctx.kind, ctx.obs, ctx.history),
+    };
+  };
+
+  const handleGoalOutcome = (out: GoalOutcome, lang: Lang) => {
+    if (out.status === "needs-confirm") {
+      quickReply(
+        lang === "zh"
+          ? `\u9700\u8981\u4f60\u786e\u8ba4\uff1a${out.reason}\u3002\u8981\u7ee7\u7eed\u5417\uff1f`
+          : `I need your confirmation before this step: ${out.reason}. Should I go ahead?`
+      );
+      return;
+    }
+    goalRef.current = null;
+    if (out.status === "done") quickReply(out.summary);
+    else if (out.status === "cancelled") quickReply(lang === "zh" ? "\u5df2\u505c\u6b62\u3002" : "Stopped.");
+    else if (out.status === "failed") quickReply(`I couldn't finish it: ${out.summary}`);
+    else quickReply(out.summary);
+  };
+
   const matchFastCommand = (raw: string, lang: Lang): { run: () => Promise<void> } | null => {
     const t = raw.trim().toLowerCase();
     const zh = lang === "zh";
@@ -1574,8 +1705,114 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
     if (/\b(stop|stop all|shut ?up|quit)\b|停下|停止|别说了|闭嘴|住口|安静/.test(t)) {
       return {
         run: async () => {
+          if (goalRef.current) {
+            cancelGoal(goalRef.current);
+            goalRef.current = null;
+          }
           window.dispatchEvent(new CustomEvent("rooki-media", { detail: { action: "pause" } }));
           stopAll(lang);
+        },
+      };
+    }
+
+    /* pending goal safety gate: explicit yes/no before purchase or delete */
+    if (goalRef.current?.pending) {
+      const session = goalRef.current;
+      if (isGoalConfirm(raw)) {
+        return {
+          run: async () => {
+            const out = await runGoal(session, makeGoalIO(raw, lang), { confirmPending: true });
+            handleGoalOutcome(out, lang);
+          },
+        };
+      }
+      if (isGoalCancel(raw)) {
+        return {
+          run: async () => {
+            cancelGoal(session);
+            goalRef.current = null;
+            quickReply(zh ? "\u5df2\u53d6\u6d88\u3002" : "Cancelled.");
+          },
+        };
+      }
+    }
+
+    /* goal-driven computer use, drawing and ordering */
+    const goalCmd = parseGoalCommand(raw);
+    if (goalCmd) {
+      return {
+        run: async () => {
+          const io = makeGoalIO(raw, lang);
+          if (goalCmd.kind === "draw") {
+            const drawIO = {
+              onEvent: io.onEvent,
+              findReference: async (subject: string) => {
+                const first = await searchImages(`${subject} drawing`);
+                if (first.images[0]) return first.images[0];
+                const fallback = await searchImages(subject);
+                return fallback.images[0] ?? null;
+              },
+              paint: async (payload: {
+                title: string;
+                ref?: string;
+                strokes: { color: string; width: number; points: number[][] }[];
+              }) => {
+                const body = JSON.stringify(payload);
+                const q = new URLSearchParams();
+                q.set("title", payload.title);
+                if (payload.ref) q.set("ref", payload.ref);
+                const siteUrl = `http://127.0.0.1:8766/paint?${q.toString()}`;
+                for (const url of ["/agent/paint/draw", "http://127.0.0.1:8766/paint/draw"]) {
+                  try {
+                    const r = await fetch(url, {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body,
+                    });
+                    if (r.ok) {
+                      const data = (await r.json()) as { ok: boolean; drawn?: number; imageDataUrl?: string; error?: string };
+                      return { ...data, siteUrl };
+                    }
+                  } catch {
+                    /* try the next endpoint */
+                  }
+                }
+                return { ok: false, error: "agent bridge offline" };
+              },
+            };
+            const out = await drawGoal(goalCmd.goal, settings, drawIO);
+            if (out.ok && out.result?.imageDataUrl) {
+              const img: ImageRef = {
+                url: out.result.imageDataUrl,
+                thumb: out.result.imageDataUrl,
+                title: `Drawing of ${goalCmd.goal}`,
+                source: out.result.siteUrl,
+                pageTitle: "ROOKI Paint",
+              };
+              window.dispatchEvent(
+                new CustomEvent("rooki-images", {
+                  detail: { action: "set", images: [img], links: [], query: `drawing of ${goalCmd.goal}` },
+                })
+              );
+            }
+            quickReply(out.summary);
+            return;
+          }
+          const session: GoalSession = {
+            goal: goalCmd.goal,
+            kind: goalCmd.kind,
+            history: [],
+            pending: null,
+            cancelled: false,
+          };
+          goalRef.current = session;
+          const intro =
+            goalCmd.kind === "order"
+              ? `Starting on ${goalCmd.goal}. I'll stop for your confirmation before buying.`
+              : `Working on it: ${goalCmd.goal}.`;
+          pushMsg({ role: "ai", text: intro });
+          const out = await runGoal(session, io);
+          handleGoalOutcome(out, lang);
         },
       };
     }
@@ -1587,7 +1824,7 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
         run: async () => {
           const r = await executeTool(
             toolByName("ui.control") as ToolDef,
-            { action: uiCmd.action, target: uiCmd.target },
+            { action: uiCmd.action, target: uiCmd.target, ...(uiCmd.view ? { view: uiCmd.view } : {}) },
             deps()
           );
           quickReply(r.summary || r.error || (r.ok ? "Done." : "Couldn't do that."));
@@ -1602,7 +1839,10 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
         run: async () => {
           const r = await executeTool(
             toolByName("images.search") as ToolDef,
-            imgCmd.query ? { query: imgCmd.query } : {},
+            {
+              ...(imgCmd.query ? { query: imgCmd.query } : {}),
+              ...(imgCmd.fromWebsite ? { websiteOnly: true } : {}),
+            },
             deps()
           );
           quickReply(r.summary || r.error || (r.ok ? "Done." : "Couldn't find images."));
@@ -1657,15 +1897,27 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
       };
     }
 
+    /* direct locate: "locate X", "where is X", "show X on the map", "I'm in X" —
+       geocode and open the map now, no LLM/research wait */
+    const locateQuery = parseLocatePhrase(raw);
+    if (locateQuery) {
+      return {
+        run: async () => {
+          const r = await executeTool(toolByName("map.locate") as ToolDef, { query: locateQuery }, deps());
+          quickReply(r.ok ? r.summary || `Located ${locateQuery}.` : r.error || `I couldn't find "${locateQuery}" on the map.`);
+        },
+      };
+    }
+
     /* image-editing context ("brightness of the image") is NOT the display */
     if (/image|photo|picture|pic|图片|照片|海报|图像/.test(t)) return null;
 
-    /* window-state commands — floating/minimized vs full */
+    /* window-state commands — minimized card vs full */
     if (/(?:minimize|shrink|hide)\s+(?:yourself|your\s*window|the\s*window)\b|go\s+floating\b|悬浮|迷你模式|躲起来/.test(t)) {
       return {
         run: async () => {
-          window.rookiDesktop?.windowMode("floating");
-          quickReply(zh ? "好的，我在悬浮模式。" : "Got it — going floating.");
+          window.rookiDesktop?.windowMode("minimized");
+          quickReply(zh ? "好的，已最小化。" : "Got it — minimized to the card.");
         },
       };
     }
@@ -1816,6 +2068,7 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
     void rememberLanguage(lang);
     captureFeedback(raw);
     pushMsg({ role: "user", text: raw });
+    floatConversation(raw, "", "thinking");
     /* keep research/images/chart data so tabs can be reopened on command;
        a new research or chart request overwrites it */
     /* media keeps playing - only "stop" or a new play request clears it */
@@ -1891,9 +2144,9 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
           title="map"
           aria-label="open map"
         >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-            <path d="M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2zm0 1.5a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9z" stroke="currentColor" strokeWidth="1.3" />
-            <path d="M8 5.5v3.5l2 1.5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden>
+            <path d="M2 4.1l3.9-1.3 4.2 1.5L14 3v9.9l-3.9 1.3-4.2-1.5L2 13V4.1z" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+            <path d="M5.9 2.8v9.7M10.1 4.3v9.8" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
           </svg>
         </button>
         <button
@@ -1970,44 +2223,73 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
           className={`panel-stack${researchOpen || schedOpen || mapOpen ? " on" : ""}`}
           data-tab={stackTab}
         >
-        <div className="carousel-tabs dock-tabs">
+        <div
+          className={`carousel-tabs dock-tabs${(researchOpen ? 2 : 0) + (schedOpen ? 1 : 0) + (mapOpen ? 1 : 0) >= 4 ? " compact" : ""}`}
+          role="tablist"
+          aria-label="Right dock"
+        >
           {researchOpen && (
             <button
+              role="tab"
+              aria-selected={stackTab === "research"}
+              data-accent="violet"
               className={`carousel-tab${stackTab === "research" ? " active" : ""}`}
               onClick={() => setStackTab("research")}
               aria-label="Research"
             >
-              <i className="carousel-dot violet" />
+              <svg className="dock-ico" viewBox="0 0 16 16" fill="none" aria-hidden>
+                <circle cx="7" cy="7" r="4.2" stroke="currentColor" strokeWidth="1.4" />
+                <path d="M10.2 10.2 13.5 13.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+              </svg>
               <span>Research</span>
             </button>
           )}
           {researchOpen && (
             <button
+              role="tab"
+              aria-selected={stackTab === "images"}
+              data-accent="cyan"
               className={`carousel-tab${stackTab === "images" ? " active" : ""}`}
               onClick={() => setStackTab("images")}
               aria-label="Images"
             >
-              <i className="carousel-dot cyan" />
+              <svg className="dock-ico" viewBox="0 0 16 16" fill="none" aria-hidden>
+                <rect x="2.2" y="3" width="11.6" height="10" rx="2" stroke="currentColor" strokeWidth="1.4" />
+                <circle cx="5.8" cy="6.4" r="1" fill="currentColor" />
+                <path d="M3 11.4l2.8-2.6 2.2 1.9 1.7-1.4 2.9 2.4" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
               <span>Images</span>
             </button>
           )}
           {schedOpen && (
             <button
+              role="tab"
+              aria-selected={stackTab === "sched"}
+              data-accent="amber"
               className={`carousel-tab dock-tab${stackTab === "sched" ? " active" : ""}`}
               onClick={() => setStackTab("sched")}
               aria-label="Calendar"
             >
-              <i className="carousel-dot amber" />
+              <svg className="dock-ico" viewBox="0 0 16 16" fill="none" aria-hidden>
+                <rect x="2.5" y="3.5" width="11" height="10" rx="2" stroke="currentColor" strokeWidth="1.4" />
+                <path d="M2.5 6.5h11M5.5 2v2.6M10.5 2v2.6" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+              </svg>
               <span>{langRef.current === "zh" ? "日程" : "Calendar"}</span>
             </button>
           )}
           {mapOpen && (
             <button
+              role="tab"
+              aria-selected={stackTab === "map"}
+              data-accent="red"
               className={`carousel-tab dock-tab${stackTab === "map" ? " active" : ""}`}
               onClick={() => setStackTab("map")}
               aria-label="Map"
             >
-              <i className="carousel-dot red" />
+              <svg className="dock-ico" viewBox="0 0 16 16" fill="none" aria-hidden>
+                <path d="M8 14s4.2-4 4.2-7.2A4.2 4.2 0 0 0 3.8 6.8C3.8 10 8 14 8 14z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+                <circle cx="8" cy="6.7" r="1.4" stroke="currentColor" strokeWidth="1.3" />
+              </svg>
               <span>{langRef.current === "zh" ? "地图" : "Map"}</span>
             </button>
           )}
@@ -2019,10 +2301,11 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
             <ResearchPanel
               open={researchOpen}
               active={researchActive}
-              expanded={researchExpanded}
               logs={logs}
               result={result}
               lang={langRef.current}
+              view={researchView}
+              onView={setResearchView}
               onSearch={(q) => {
                 const query = q.trim();
                 if (query) void startResearch(query, langRef.current);
@@ -2053,9 +2336,9 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
         <SchedulerPanel
           open={schedOpen && stackTab === "sched"}
           onClose={() => setSchedOpen(false)}
-          listHint={schedListHint}
+          hint={schedHint}
         />
-          {mapOpen && <MapPanel onClose={() => setMapOpen(false)} />}
+          {mapOpen && <MapPanel seed={mapSeed} onClose={() => setMapOpen(false)} />}
         </div>
 
       <div className="panel-stack left">

@@ -4,10 +4,50 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>ROOKI — Voice AI</title>
-    <meta name="theme-color" content="#05060f" />
+    <meta name="theme-color" content="#040208" />
+    <link rel="icon" type="image/png" href="/favicon.png" />
+    <link rel="apple-touch-icon" href="/icon.png" />
+    <style>
+      html, body { margin: 0; height: 100%; background: #040208; }
+      .preboot {
+        position: fixed; inset: 0; display: grid; place-items: center;
+        background:
+          radial-gradient(900px 620px at 50% 42%, rgba(76, 29, 149, 0.18), transparent 64%),
+          #040208;
+      }
+      .preboot-inner { display: flex; flex-direction: column; align-items: center; gap: 18px; }
+      .preboot-ring {
+        position: relative; width: 92px; height: 92px; border-radius: 50%;
+        display: grid; place-items: center;
+        border: 1px solid rgba(167, 139, 250, 0.28);
+        box-shadow: 0 0 42px rgba(139, 92, 246, 0.24);
+      }
+      .preboot-ring::after {
+        content: ""; position: absolute; inset: -9px; border-radius: 50%;
+        border: 1px solid rgba(139, 92, 246, 0.35);
+        animation: preboot-pulse 1.6s ease-out infinite;
+      }
+      .preboot-ring img { width: 58px; height: 58px; border-radius: 14px; display: block; }
+      .preboot span {
+        font: 600 10px/1 "Segoe UI", system-ui, sans-serif;
+        letter-spacing: 0.5em; color: rgba(236, 231, 255, 0.85);
+        text-indent: 0.5em;
+      }
+      @keyframes preboot-pulse {
+        0% { transform: scale(0.92); opacity: 0.8; }
+        100% { transform: scale(1.18); opacity: 0; }
+      }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="preboot" aria-hidden="true">
+        <div class="preboot-inner">
+          <div class="preboot-ring"><img src="/favicon.png" alt="" /></div>
+          <span>ROOKI</span>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

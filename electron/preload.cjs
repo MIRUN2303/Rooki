@@ -37,7 +37,7 @@ contextBridge.exposeInMainWorld("rookiDesktop", {
     return () => ipcRenderer.removeListener("tts-event", listener);
   },
 
-  // Floating mini mode (this renderer -> main -> floater window)
+  // Minimized card (this renderer -> main -> mini card window)
   conversation: (data) =>
     ipcRenderer.send("rooki:conversation", data),
 
@@ -47,6 +47,9 @@ contextBridge.exposeInMainWorld("rookiDesktop", {
   setFloatingState: (state) =>
     ipcRenderer.send("rooki:state", state),
 
+  floatingAudio: (level) =>
+    ipcRenderer.send("rooki:audio", level),
+
   windowMode: (mode) =>
     ipcRenderer.send("rooki:window:mode", mode),
 
@@ -55,12 +58,6 @@ contextBridge.exposeInMainWorld("rookiDesktop", {
 
   maximizeWindow: () =>
     ipcRenderer.send("rooki:window:maximize"),
-
-  floatingSettingsGet: () =>
-    ipcRenderer.invoke("rooki:settings:get"),
-
-  floatingSettingsSet: (patch) =>
-    ipcRenderer.invoke("rooki:settings:set", patch),
 
   // Platform info
   isDesktop: true,

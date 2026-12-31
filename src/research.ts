@@ -110,6 +110,7 @@ function rankImageList(imgs: ImageCandidate[], query: string): ImageCandidate[] 
       let score = (hits / Math.max(1, terms.length)) * 100 + hits * 8;
       if (terms.length > 1 && (title.toLowerCase().includes(phrase) || hay.includes(phrase))) score += 35;
       if (im.source && /^https?:\/\//.test(im.source)) score += 6; /* image came from a researched page */
+      if (im.provider === "official") score += 90; /* brand's own website wins */
       if (IMG_BAD_TITLE.test(title)) score -= 32;
       if (im.width && im.width >= 800) score += 8;
       if (im.height && im.height >= 600) score += 4;
@@ -228,7 +229,12 @@ async function wikiPageImages(query: string, signal: AbortSignal): Promise<Image
 /* Images actually present on the researched source pages (real browser via
    the local agent bridge). This catches the exact subject photo on news/blog
    pages instead of only encyclopedic stock images. */
-async function webPageImages(urls: string[] | undefined, query: string, signal: AbortSignal): Promise<ImageCandidate[]> {
+async function webPageImages(
+  urls: string[] | undefined,
+  query: string,
+  signal: AbortSignal,
+  provider: "site" | "official" = "site"
+): Promise<ImageCandidate[]> {
   const targets = (urls ?? []).map((u) => String(u || "").trim()).filter((u) => /^https?:\/\//i.test(u)).slice(0, 4);
   if (!targets.length) return [];
   try {
@@ -254,9 +260,64 @@ async function webPageImages(urls: string[] | undefined, query: string, signal: 
         pageTitle: im.pageTitle ? String(im.pageTitle) : undefined,
         width: im.width || undefined,
         height: im.height || undefined,
-        index: 25 + i,
-        provider: "site",
+        index: provider === "official" ? i : 25 + i,
+        provider,
       }));
+  } catch {
+    return [];
+  }
+}
+
+const OFFICIAL_STOP = new Set([
+  "company", "brand", "official", "website", "web", "site", "the", "my", "our", "your",
+  "friend", "friends", "business", "store", "shop", "organization", "organisation", "inc", "ltd",
+  "images", "image", "photos", "photo", "pictures", "picture", "pics", "show", "some", "from",
+]);
+
+/* Find the brand/company's official website via search, scoring result domains
+   by how well they carry the brand's own tokens (acme.com for "Acme"). */
+export function pickOfficialSite(
+  query: string,
+  results: { url?: string; name?: string; domain?: string }[]
+): string | null {
+  const tokens = imageTokens(query).filter((t) => !OFFICIAL_STOP.has(t) && t.length > 1);
+  const brand = tokens[0] || "";
+  if (!brand) return null;
+  const scored = results
+    .map((r) => {
+      const url = String(r.url || "");
+      if (!/^https?:\/\//i.test(url)) return null;
+      try {
+        const host = new URL(url).hostname.replace(/^www\./i, "").toLowerCase();
+        const base = host.split(".")[0];
+        let score = 0;
+        if (base === brand) score += 50;
+        else if (base.includes(brand) || brand.includes(base)) score += 32;
+        else if (tokens.some((t) => t.length >= 4 && (base.includes(t) || t.includes(base)))) score += 20;
+        if (host.split(".").length === 2 || /^[^.]+\.[a-z]{2,}$/.test(host)) score += 6;
+        if (/wikipedia|facebook|instagram|twitter|x\.com|linkedin|youtube|amazon|yelp|tripadvisor|pinterest|tiktok|reddit|bloomberg|crunchbase/.test(host)) score -= 40;
+        const path = new URL(url).pathname;
+        if (path === "/" || path === "") score += 4;
+        return { url, score };
+      } catch {
+        return null;
+      }
+    })
+    .filter((x): x is { url: string; score: number } => !!x)
+    .sort((a, b) => b.score - a.score);
+  return scored[0] && scored[0].score > 0 ? scored[0].url : null;
+}
+
+async function officialWebsiteImages(query: string, signal: AbortSignal): Promise<ImageCandidate[]> {
+  try {
+    const results = await Promise.race([
+      webSearch(`${query} official website`),
+      new Promise<ResearchSource[]>((resolve) => setTimeout(() => resolve([]), 9000)),
+    ]);
+    const site = pickOfficialSite(query, results);
+    if (!site) return [];
+    const imgs = await webPageImages([site], query, signal, "official");
+    return imgs;
   } catch {
     return [];
   }
@@ -266,7 +327,8 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 export async function searchImages(
   query: string,
-  sourceUrls: string[] = []
+  sourceUrls: string[] = [],
+  opts: { officialOnly?: boolean } = {}
 ): Promise<{ images: ImageRef[]; links: ImageRef[] }> {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), 25000);
@@ -298,16 +360,34 @@ export async function searchImages(
     })();
     const wikiTask = wikiPageImages(q, ctrl.signal).catch(() => [] as ImageCandidate[]);
     const siteTask = webPageImages(sourceUrls, q, ctrl.signal);
-    const [commons, wiki, site] = await Promise.all([commonsTask.catch(() => [] as ImageCandidate[]), wikiTask, siteTask]);
-    const merged: ImageCandidate[] = [
-      ...site,
-      ...commons.map((c) => ({ ...c, index: (c.index ?? 0) + 1 })),
-      ...wiki,
-    ];
-    const ranked = rankImageList(merged, q);
+    /* brand/company requests: pull from the official website first */
+    const officialTask = !sourceUrls.length || opts.officialOnly
+      ? officialWebsiteImages(q, ctrl.signal).catch(() => [] as ImageCandidate[])
+      : Promise.resolve([] as ImageCandidate[]);
+    const [commons, wiki, site, official] = await Promise.all([
+      commonsTask.catch(() => [] as ImageCandidate[]),
+      wikiTask,
+      siteTask,
+      officialTask,
+    ]);
+    const officialRanked = rankImageList(official, q);
+    const restRanked = rankImageList(
+      [...site, ...commons.map((c) => ({ ...c, index: (c.index ?? 0) + 1 })), ...wiki],
+      q
+    );
+    const seen = new Set<string>();
+    const ranked: ImageCandidate[] = [];
+    for (const im of [...officialRanked, ...restRanked]) {
+      const key = String(im.url).replace(/^https?:\/\//i, "").replace(/[?#].*$/, "");
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      ranked.push(im);
+    }
+    // guarantee official-site images lead the result set (including "bring it from their website")
+    const ordered = opts.officialOnly && officialRanked.length ? officialRanked : ranked;
     return {
-      images: pickMinimalImages(ranked, 3),
-      links: ranked.slice(0, 30),
+      images: pickMinimalImages(ordered, 3),
+      links: (opts.officialOnly && officialRanked.length ? officialRanked : ranked).slice(0, 30),
     };
   } finally {
     clearTimeout(t);

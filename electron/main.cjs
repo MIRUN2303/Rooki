@@ -107,8 +107,10 @@ function createMainWindow() {
       /* keep voice / queued-speech / scheduler timers alive while hidden */
       backgroundThrottling: false,
     },
-    show: false,
-    backgroundColor: "#0a0a0f",
+    /* show instantly on shortcut click — boot/loading renders in this window,
+       never hidden in the background */
+    show: true,
+    backgroundColor: "#040208",
   });
 
   mainWindow.on("close", () => {
@@ -118,27 +120,39 @@ function createMainWindow() {
   mainWindow.on("restore", () => {
     if (currentMode === "minimized") {
       currentMode = "full";
+      stopCardWatch();
       if (floaterWin && !floaterWin.isDestroyed()) floaterWin.hide();
     }
   });
+  /* native titlebar minimize also lands on the compact card with Maximize */
+  mainWindow.on("minimize", () => {
+    if (app.isQuitting || currentMode === "minimized") return;
+    setTimeout(() => {
+      if (app.isQuitting || !mainWindow || mainWindow.isDestroyed() || !mainWindow.isMinimized()) return;
+      if (currentMode !== "minimized") setMode("minimized");
+    }, 40);
+  });
   mainWindow.on("maximize", () => {
-    if (currentMode !== "floating") currentMode = "full";
+    if (currentMode !== "minimized") currentMode = "full";
   });
 
   // The React BootScreen (countdown + loading bar) IS the loading screen.
   // In dev we may hit vite before it finishes booting — retry until it serves.
   if (IS_DEV) {
-    mainWindow.loadURL("http://localhost:5173");
-    mainWindow.webContents.on("did-fail-load", (e, code, desc, url) => {
-      if (app.isQuitting) return;
-      setTimeout(() => {
-        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.loadURL("http://localhost:5173");
-      }, 700);
+    const loadDev = () => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.loadURL("http://localhost:5173").catch(() => {});
+    };
+    let retry = null;
+    mainWindow.webContents.on("did-fail-load", (_e, _code, _desc, _url, isMainFrame) => {
+      if (app.isQuitting || !isMainFrame) return;
+      clearTimeout(retry);
+      retry = setTimeout(loadDev, 250);
     });
+    mainWindow.webContents.on("did-finish-load", () => clearTimeout(retry));
+    loadDev();
   } else {
     mainWindow.loadFile(path.join(getRoot(), "dist", "index.html"));
   }
-  mainWindow.once("ready-to-show", () => mainWindow.show());
 }
 
 // ---------------------------------------------------------------------------
@@ -236,8 +250,8 @@ function createTray() {
       click: () => toggleMaximize(),
     },
     {
-      label: "Floating mode",
-      click: () => setMode("floating"),
+      label: "Minimize to card",
+      click: () => setMode("minimized"),
     },
     { type: "separator" },
     {
@@ -260,23 +274,39 @@ function createTray() {
   });
 }
 // ---------------------------------------------------------------------------
-// Floating mini mode — a small always-on-top transparent surface.
-// Same brain, extra presentation: shows the current exchange, fades after a
-// few seconds, leaves the icon. Position/size/opacity persist in userData.
+// Minimized mini card — small always-on-top surface with maximize/restore.
+// Same brain, extra presentation: status tags + live text. Position persists.
 // ---------------------------------------------------------------------------
 const FLOATER_SIZES = {
-  floating: { w: 380, h: 250 },
-  minimized: { w: 320, h: 430 },
+  minimized: { w: 300, h: 228 },
 };
 let floaterWin = null;
-let floaterMode = "floating";
+let floaterMode = "minimized";
 let currentMode = "full";
+let cardTopWatch = null;
+
+/* the minimized card must sit above every other window/tab/app layer while a
+   task runs outside ROOKI — re-assert topmost without stealing focus */
+function ensureCardOnTop() {
+  if (currentMode !== "minimized" || !floaterWin || floaterWin.isDestroyed()) return;
+  if (!floaterWin.isVisible()) floaterWin.showInactive();
+  floaterWin.setAlwaysOnTop(true, "screen-saver", 1);
+  floaterWin.moveTop();
+}
+function startCardWatch() {
+  stopCardWatch();
+  cardTopWatch = setInterval(ensureCardOnTop, 1200);
+}
+function stopCardWatch() {
+  if (cardTopWatch) clearInterval(cardTopWatch);
+  cardTopWatch = null;
+}
 
 function floaterSettingsPath() {
   return path.join(app.getPath("userData"), "floater.json");
 }
 function defaultFloaterSettings() {
-  return { opacity: 0.7, size: 48, convOpacity: 0.92, fadeMs: 5000, pos: null };
+  return { pos: null };
 }
 function loadFloaterSettings() {
   try {
@@ -305,14 +335,14 @@ function clampPos(pos, w, h) {
   };
 }
 
-function createFloater(mode = "floating") {
-  floaterMode = mode === "minimized" ? "minimized" : "floating";
-  const dim = FLOATER_SIZES[floaterMode];
+function createFloater() {
+  floaterMode = "minimized";
+  const dim = FLOATER_SIZES.minimized;
   if (floaterWin && !floaterWin.isDestroyed()) {
     const b = floaterWin.getBounds();
     const pos = clampPos({ x: b.x, y: b.y }, dim.w, dim.h);
     floaterWin.setBounds({ x: pos.x, y: pos.y, width: dim.w, height: dim.h });
-    floaterWin.webContents.send("rooki:mode", floaterMode);
+    if (!floaterWin.webContents.isLoading()) floaterWin.webContents.send("rooki:mode", floaterMode);
     return floaterWin;
   }
   const s = loadFloaterSettings();
@@ -341,12 +371,17 @@ function createFloater(mode = "floating") {
       backgroundThrottling: false,
     },
   });
-  floaterWin.setAlwaysOnTop(true, "screen-saver");
+  floaterWin.setAlwaysOnTop(true, "screen-saver", 1);
   floaterWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  floaterWin.on("always-on-top-changed", (_e, isTop) => {
+    if (!isTop) ensureCardOnTop();
+  });
+  floaterWin.on("blur", () => {
+    if (currentMode === "minimized") setTimeout(ensureCardOnTop, 60);
+  });
   floaterWin.loadFile(path.join(__dirname, "floater.html"));
   floaterWin.webContents.on("did-finish-load", () => {
     floaterWin.webContents.send("rooki:mode", floaterMode);
-    floaterWin.webContents.send("rooki:settings", loadFloaterSettings());
   });
   /* persist position (debounced) */
   let posTimer = null;
@@ -362,20 +397,24 @@ function createFloater(mode = "floating") {
   return floaterWin;
 }
 
-/* if the floater dies while we're floating, bring it right back — otherwise
+/* if the mini card dies while minimized, bring it right back — otherwise
    ROOKI silently haunts the background with no visible surface to recover */
 function recoverFloater() {
-  if ((currentMode !== "floating" && currentMode !== "minimized") || app.isQuitting) return;
+  if (currentMode !== "minimized" || app.isQuitting) return;
   setTimeout(() => {
-    if ((currentMode !== "floating" && currentMode !== "minimized") || app.isQuitting || !mainWindow) return;
-    if (currentMode === "floating" && mainWindow.isVisible()) return;
-    const w = createFloater(floaterMode);
-    if (w && !w.isDestroyed()) w.showInactive();
+    if (currentMode !== "minimized" || app.isQuitting || !mainWindow) return;
+    const w = createFloater();
+    if (w && !w.isDestroyed()) {
+      w.showInactive();
+      ensureCardOnTop();
+      startCardWatch();
+    }
   }, 350);
 }
 
 function restoreMain() {
   if (!mainWindow) return;
+  stopCardWatch();
   if (floaterWin && !floaterWin.isDestroyed()) floaterWin.hide();
   if (mainWindow.isMinimized()) mainWindow.restore();
   if (!mainWindow.isVisible()) mainWindow.show();
@@ -383,45 +422,64 @@ function restoreMain() {
   currentMode = "full";
 }
 
-function maximizeMain() {
-  if (!mainWindow) return;
-  if (mainWindow.isMinimized() || !mainWindow.isVisible()) restoreMain();
-  if (!mainWindow.isMaximized()) mainWindow.maximize();
-  mainWindow.focus();
+/* Windows drops maximize() issued in the same tick as restore()/show(), so
+   keep applying until the window actually reached the requested state. */
+function bringMain(shouldMaximize) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  stopCardWatch();
+  if (floaterWin && !floaterWin.isDestroyed()) floaterWin.hide();
   currentMode = "full";
+  let tries = 0;
+  const apply = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    if (!mainWindow.isVisible()) mainWindow.show();
+    if (shouldMaximize && !mainWindow.isMaximized()) mainWindow.maximize();
+    if (shouldMaximize) mainWindow.focus();
+    return !mainWindow.isMinimized() && (!shouldMaximize || mainWindow.isMaximized());
+  };
+  if (apply()) return;
+  const iv = setInterval(() => {
+    tries++;
+    if (apply() || tries >= 30) {
+      clearInterval(iv);
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.focus();
+    }
+  }, 40);
+}
+
+function maximizeMain() {
+  bringMain(true);
 }
 
 /* keeps a maximized/restored window reachable after minimize */
 function toggleMaximize() {
   if (!mainWindow) return;
-  if (floaterWin && !floaterWin.isDestroyed()) floaterWin.hide();
-  if (mainWindow.isMinimized() || !mainWindow.isVisible()) restoreMain();
-  if (mainWindow.isMaximized()) mainWindow.unmaximize();
-  else mainWindow.maximize();
-  mainWindow.focus();
-  currentMode = "full";
+  if (mainWindow.isMaximized()) {
+    if (floaterWin && !floaterWin.isDestroyed()) floaterWin.hide();
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    if (!mainWindow.isVisible()) mainWindow.show();
+    mainWindow.unmaximize();
+    mainWindow.focus();
+    currentMode = "full";
+  } else {
+    bringMain(true);
+  }
 }
 
-/* window-state machine: FULL / MINIMIZED (compact card) / FLOATING - the brain doesn't care */
+/* window-state machine: FULL / MINIMIZED (mini card with maximize) */
 function setMode(mode) {
   if (!mainWindow) return;
-  if (mode === "floating") {
-    currentMode = "floating";
-    mainWindow.hide();
-    const w = createFloater("floating");
-    w.showInactive();
-    return;
-  }
   if (mode === "minimized") {
     currentMode = "minimized";
-    if (!mainWindow.isVisible()) {
-      mainWindow.showInactive();
-      mainWindow.minimize();
-    } else if (!mainWindow.isMinimized()) {
+    if (!mainWindow.isMinimized()) {
+      if (!mainWindow.isVisible()) mainWindow.showInactive();
       mainWindow.minimize();
     }
-    const w = createFloater("minimized");
+    const w = createFloater();
     w.showInactive();
+    ensureCardOnTop();
+    startCardWatch();
     return;
   }
   /* full */
@@ -452,20 +510,10 @@ function openFloaterMenu() {
   menu.popup({ window: floaterWin || mainWindow });
 }
 
-/* ---- IPC: renderer <-> main <-> floater ---- */
-ipcMain.handle("rooki:settings:get", () => loadFloaterSettings());
-ipcMain.handle("rooki:settings:set", (event, patch) => {
-  const clean = {};
-  if (typeof patch?.opacity === "number") clean.opacity = Math.min(1, Math.max(0.2, patch.opacity));
-  if (typeof patch?.size === "number") clean.size = Math.min(128, Math.max(28, patch.size));
-  if (typeof patch?.convOpacity === "number") clean.convOpacity = Math.min(1, Math.max(0.3, patch.convOpacity));
-  if (typeof patch?.fadeMs === "number") clean.fadeMs = Math.min(12000, Math.max(1500, Math.round(patch.fadeMs)));
-  const s = saveFloaterSettings(clean);
-  floaterSend("rooki:settings", s);
-  return s;
-});
+/* ---- IPC: renderer <-> main <-> mini card ---- */
+ipcMain.handle("rooki:mode:get", () => floaterMode);
 ipcMain.on("rooki:window:mode", (event, mode) => {
-  if (mode === "floating" || mode === "minimized" || mode === "full") setMode(mode);
+  if (mode === "minimized" || mode === "full") setMode(mode);
 });
 ipcMain.on("rooki:window:toggle-maximize", () => toggleMaximize());
 ipcMain.on("rooki:window:maximize", () => maximizeMain());
@@ -479,6 +527,10 @@ ipcMain.on("rooki:notification", (event, data) => {
   floaterSend("rooki:notify", { text: String(data?.text || "").slice(0, 300) });
 });
 ipcMain.on("rooki:state", (event, state) => floaterSend("rooki:state", state));
+ipcMain.on("rooki:audio", (event, level) => {
+  const n = Number(level);
+  if (Number.isFinite(n)) floaterSend("rooki:audio", Math.max(0, Math.min(1, n)));
+});
 ipcMain.on("rooki:floating:restore", () => setMode("full"));
 ipcMain.on("rooki:floating:maximize", () => maximizeMain());
 ipcMain.on("rooki:floating:menu", () => openFloaterMenu());

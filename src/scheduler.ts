@@ -92,6 +92,107 @@ export interface NotificationEvent {
   missed?: boolean;
 }
 
+export interface TaskPlace {
+  name?: string;
+  query?: string;
+  latitude?: number;
+  longitude?: number;
+}
+
+export interface TaskTravel {
+  origin?: { latitude: number; longitude: number };
+  distanceMeters: number;
+  durationSeconds: number;
+  bufferMin: number;
+  mode?: string;
+}
+
+/* Place name from a travel-style reminder title ("travel to Coimbatore for a
+   meeting" -> "Coimbatore"); null when the title is not about going anywhere. */
+export function travelPlaceName(title: string): string | null {
+  const travel =
+    /(?:(?:travel(?:l?ing)?|go(?:ing)?|trip|drive|fly|walk|ride|visit|head|commut(?:e|ing))\s+to|leave\s+(?:for|to))\s+(.+?)[.!?]*$/i.exec(
+      String(title ?? "").trim()
+    );
+  if (!travel) return null;
+  const place = travel[1]
+    .replace(/^(?:the|a|an)\s+/i, "")
+    .replace(/\s+(?:for|to|by)\s+.*$/i, "")
+    .replace(/\s+(?:tonight|tomorrow|today|this (?:evening|morning|afternoon|weekend)|next \w+|at \d.*|on (?:mon|tue|wed|thu|fri|sat|sun)[a-z]*.*)$/i, "")
+    .trim();
+  return place.length >= 2 ? place : null;
+}
+
+/* Reminders about going somewhere ("travel to Coimbatore", metadata.place, or
+   description with "Location: X (lat, lon)") carry a map link so the place is
+   one tap away. */
+export function taskPlace(t: { title: string; description?: string; metadata?: Record<string, unknown> }): TaskPlace | null {
+  const meta = (t.metadata?.place ?? null) as Partial<TaskPlace> | null;
+  if (
+    meta &&
+    typeof meta.latitude === "number" &&
+    typeof meta.longitude === "number" &&
+    Number.isFinite(meta.latitude) &&
+    Number.isFinite(meta.longitude) &&
+    Math.abs(meta.latitude) <= 90 &&
+    Math.abs(meta.longitude) <= 180
+  ) {
+    return { latitude: meta.latitude, longitude: meta.longitude, name: meta.name || meta.query || t.title, query: meta.query };
+  }
+  const desc = String(t.description ?? "");
+  const coords = /(-?\d{1,3}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)/.exec(desc);
+  const locName = /Location:\s*([^(\n]+)/i.exec(desc)?.[1]?.trim();
+  if (coords) {
+    const latitude = Number(coords[1]);
+    const longitude = Number(coords[2]);
+    if (Number.isFinite(latitude) && Number.isFinite(longitude) && Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) {
+      return { latitude, longitude, name: locName || t.title };
+    }
+  }
+  const query = meta?.query || travelPlaceName(t.title);
+  return query ? { query } : null;
+}
+
+export function taskTravel(t: { metadata?: Record<string, unknown> }): TaskTravel | null {
+  const tr = t.metadata?.travel as Partial<TaskTravel> | undefined;
+  if (!tr || typeof tr.distanceMeters !== "number" || typeof tr.durationSeconds !== "number") return null;
+  return {
+    origin: tr.origin,
+    distanceMeters: tr.distanceMeters,
+    durationSeconds: tr.durationSeconds,
+    bufferMin: typeof tr.bufferMin === "number" ? tr.bufferMin : 10,
+    mode: tr.mode,
+  };
+}
+
+/* Leave-by = event time minus drive time minus a small buffer. Derived from
+   nextRunAt so rescheduling the reminder moves the heads-up with it. */
+export function leaveByFor(t: ScheduledTask): number | undefined {
+  if (t.metadata?.role === "lead" || !t.nextRunAt) return undefined;
+  const tr = taskTravel(t);
+  if (!tr) return undefined;
+  return t.nextRunAt - (tr.durationSeconds + tr.bufferMin * 60) * 1000;
+}
+
+export function travelSummary(t: { metadata?: Record<string, unknown> }): string {
+  const tr = taskTravel(t);
+  if (!tr) return "";
+  const km = tr.distanceMeters >= 1000 ? `${(tr.distanceMeters / 1000).toFixed(tr.distanceMeters >= 10000 ? 0 : 1)} km` : `${Math.round(tr.distanceMeters)} m`;
+  const min = Math.max(1, Math.round(tr.durationSeconds / 60));
+  const eta = min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${min % 60} min`;
+  return `${km} · ${eta}`;
+}
+
+export function notificationMessage(t: ScheduledTask): string | undefined {
+  const place = taskPlace(t);
+  const travel = taskTravel(t);
+  if (t.metadata?.role === "lead") {
+    return `Time to leave${travel ? ` · ${travelSummary(t)}` : ""}`;
+  }
+  if (t.description && !/^Location:/i.test(t.description)) return t.description;
+  return undefined;
+}
+
 const TASKS_KEY = "rooki.scheduler.v1";
 const NOTIFS_KEY = "rooki.scheduler.notifs.v1";
 
@@ -198,6 +299,7 @@ export function createTask(input: {
   description?: string;
   durationMin?: number;
   leadMinutes?: number;
+  metadata?: Record<string, unknown>;
 }): { task: ScheduledTask; conflict: ConflictInfo | null } {
   const tasks = loadTasks();
   const now = Date.now();
@@ -214,6 +316,7 @@ export function createTask(input: {
     nextRunAt: input.trigger.kind === "once" ? resolveOnce(input.trigger, now) : nextOccurrence(input.trigger, now),
     recurrence: input.trigger.kind !== "once" ? describeTrigger(input.trigger) : undefined,
     durationMin: input.durationMin,
+    metadata: input.metadata,
   };
 
   /* advance reminders: linked pre-notification task sharing the pipeline */
@@ -224,10 +327,11 @@ export function createTask(input: {
         ...task,
         id: uid(),
         title: `(heads-up) ${task.title}`,
+        trigger: { kind: "once", at: leadAt },
         nextRunAt: leadAt,
         createdAt: now,
         linkedTo: task.id,
-        metadata: { role: "lead", leadMinutes: input.leadMinutes },
+        metadata: { ...(input.metadata ?? {}), role: "lead", leadMinutes: input.leadMinutes },
       });
     }
   }
@@ -289,6 +393,7 @@ function rescheduleLinked(tasks: ScheduledTask[], main: ScheduledTask) {
     const at = main.nextRunAt - leadMin * 60000;
     if (at > Date.now()) {
       lead.nextRunAt = at;
+      lead.trigger = { kind: "once", at };
       lead.lastExecutionId = undefined;
       lead.updatedAt = Date.now();
     } else {
@@ -327,6 +432,105 @@ export function snoozeTask(id: string, opts: { minutes?: number; until?: number 
   const base = Date.now();
   const at = opts.until ?? base + (opts.minutes ?? 10) * 60000;
   return updateTask(id, { trigger: { kind: "once", at }, status: "snoozed" }) ?? undefined;
+}
+
+/* ---------------- travel enrichment ---------------- */
+
+const raceNull = <T,>(p: Promise<T>, ms: number): Promise<T | null> =>
+  Promise.race([p, new Promise<null>((resolve) => setTimeout(() => resolve(null), ms))]);
+
+/**
+ * Resolve a travel reminder's destination to coordinates, compute the drive
+ * from the user's location, and add a linked "leave by" heads-up reminder.
+ * Best-effort: offline/geocode failure leaves the task untouched (taskPlace
+ * still falls back to the title query). Non-blocking for callers.
+ */
+export async function enrichTravelTask(taskId: string, placeHint?: string, allowQuery = true): Promise<void> {
+  const initial = getTask(taskId);
+  if (!initial) return;
+  const existing = taskPlace(initial);
+  const titlePlace = travelPlaceName(initial.title);
+  const query = String(placeHint ?? "").trim() || existing?.query || titlePlace || "";
+  let place: TaskPlace | null =
+    existing && existing.latitude != null && existing.longitude != null ? existing : null;
+  if (!place && query) {
+    try {
+      const { resolvePlace } = await import("./locationIntel");
+      const resolved = await raceNull(resolvePlace(query), 4500);
+      if (resolved) place = { name: resolved.name, query, latitude: resolved.latitude, longitude: resolved.longitude };
+    } catch {
+      /* fall through to query-only (if allowed) */
+    }
+  }
+  if (!place && query && allowQuery) place = { query };
+  if (!place) return;
+
+  /* store the resolved place first so the map link appears immediately */
+  let fresh = loadTasks();
+  let target = fresh.find((x) => x.id === taskId);
+  if (!target) return;
+  target.metadata = {
+    ...(target.metadata ?? {}),
+    place: { name: place.name, query: place.query, latitude: place.latitude, longitude: place.longitude },
+  };
+  target.updatedAt = Date.now();
+  saveTasks(fresh);
+  emitChange();
+
+  let travel: TaskTravel | null = null;
+  if (place.latitude != null && place.longitude != null) {
+    let origin: { latitude: number; longitude: number } | null = null;
+    try {
+      const { getCurrentLocation } = await import("./location");
+      const loc = await raceNull(getCurrentLocation(), 3000);
+      if (loc && Number.isFinite(loc.latitude) && Number.isFinite(loc.longitude)) {
+        origin = { latitude: loc.latitude, longitude: loc.longitude };
+      }
+    } catch {
+      /* no origin — map link without route */
+    }
+    if (origin) {
+      try {
+        const { route } = await import("./locationIntel");
+        const rt = await raceNull(route(origin, { latitude: place.latitude, longitude: place.longitude }, "driving"), 6000);
+        if (rt) travel = { origin, distanceMeters: rt.distanceMeters, durationSeconds: rt.durationSeconds, bufferMin: 10, mode: "driving" };
+      } catch {
+        /* route failed — keep pin-only map */
+      }
+    }
+  }
+  if (!travel) return;
+
+  fresh = loadTasks();
+  target = fresh.find((x) => x.id === taskId);
+  if (!target) return;
+  target.metadata = { ...(target.metadata ?? {}), travel };
+  target.updatedAt = Date.now();
+
+  const leaveAt = leaveByFor(target);
+  if (
+    leaveAt != null &&
+    leaveAt > Date.now() + 60000 &&
+    !fresh.some((x) => x.linkedTo === target.id && x.status === "scheduled")
+  ) {
+    const leadMinutes = Math.max(1, Math.round(((target.nextRunAt ?? leaveAt) - leaveAt) / 60000));
+    fresh.push({
+      ...target,
+      id: uid(),
+      title: `Leave for ${place.name || place.query || "your trip"}`,
+      trigger: { kind: "once", at: leaveAt },
+      nextRunAt: leaveAt,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      status: "scheduled",
+      lastRunAt: undefined,
+      lastExecutionId: undefined,
+      linkedTo: target.id,
+      metadata: { ...(target.metadata ?? {}), role: "lead", leadMinutes },
+    });
+  }
+  saveTasks(fresh);
+  emitChange();
 }
 
 /* ---------------- notifications ---------------- */
@@ -424,7 +628,7 @@ export function startScheduler(): void {
       pushNotification({
         taskId: t.id,
         title: t.title,
-        message: t.description,
+        message: notificationMessage(t),
         priority: "normal",
       });
       if (t.trigger.kind === "once") {

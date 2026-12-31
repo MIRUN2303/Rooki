@@ -39,20 +39,6 @@ export default function SettingsModal({ open, settings, onChange, onClose, onCle
   const [inputDevices, setInputDevices] = useState<MediaDeviceInfo[]>([]);
   const [outputDevices, setOutputDevices] = useState<MediaDeviceInfo[]>([]);
   const isDesktop = typeof window !== "undefined" && !!window.rookiDesktop;
-  const [float, setFloat] = useState<FloatingSettings | null>(null);
-
-  useEffect(() => {
-    if (!open || !isDesktop) return;
-    window.rookiDesktop!.floatingSettingsGet().then((s) => setFloat(s));
-  }, [open, isDesktop]);
-
-  const setFloatPatch = (patch: Partial<FloatingSettings>) => {
-    setFloat((f) => {
-      const next = { ...(f as FloatingSettings), ...patch };
-      window.rookiDesktop!.floatingSettingsSet(next);
-      return next;
-    });
-  };
 
   const refreshDevices = useCallback(async () => {
     const [inputs, outputs] = await Promise.all([
@@ -139,10 +125,13 @@ export default function SettingsModal({ open, settings, onChange, onClose, onCle
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
+      <div className="modal settings-modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
-          <h3>Settings</h3>
-          <button className="icon-btn" onClick={onClose} aria-label="close settings">
+          <div className="settings-head-title">
+            <span className="settings-eyebrow">ROOKI · CONTROL</span>
+            <h3>Settings</h3>
+          </div>
+          <button className="icon-btn settings-close" onClick={onClose} aria-label="close settings">
             <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
               <path d="M2 2l10 10M12 2L2 12" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
             </svg>
@@ -231,62 +220,18 @@ export default function SettingsModal({ open, settings, onChange, onClose, onCle
             )}
           </div>
 
-          {isDesktop && float && (
+          {isDesktop && (
             <div className="set-group">
-              <span className="set-group-title">Floating mini mode</span>
-              <label className="set-field">
-                <span>Icon opacity ({Math.round(float.opacity * 100)}%)</span>
-                <input
-                  type="range"
-                  min={0.2}
-                  max={1}
-                  step={0.05}
-                  value={float.opacity}
-                  onChange={(e) => setFloatPatch({ opacity: parseFloat(e.target.value) })}
-                />
-              </label>
-              <label className="set-field">
-                <span>Icon size ({Math.round(float.size)}px ≈ { (float.size / 96).toFixed(2) }in)</span>
-                <input
-                  type="range"
-                  min={28}
-                  max={128}
-                  step={1}
-                  value={float.size}
-                  onChange={(e) => setFloatPatch({ size: parseInt(e.target.value, 10) })}
-                />
-              </label>
-              <label className="set-field">
-                <span>Conversation opacity ({Math.round(float.convOpacity * 100)}%)</span>
-                <input
-                  type="range"
-                  min={0.3}
-                  max={1}
-                  step={0.05}
-                  value={float.convOpacity}
-                  onChange={(e) => setFloatPatch({ convOpacity: parseFloat(e.target.value) })}
-                />
-              </label>
-              <label className="set-field">
-                <span>Conversation fade ({float.fadeMs / 1000}s)</span>
-                <input
-                  type="range"
-                  min={2000}
-                  max={10000}
-                  step={500}
-                  value={float.fadeMs}
-                  onChange={(e) => setFloatPatch({ fadeMs: parseInt(e.target.value, 10) })}
-                />
-              </label>
+              <span className="set-group-title">Minimized card</span>
               <div className="set-row">
                 <span>Minimize myself</span>
-                <button className="set-btn" onClick={() => window.rookiDesktop!.windowMode("floating")}>
-                  Go floating
+                <button className="set-btn" onClick={() => window.rookiDesktop!.windowMode("minimized")}>
+                  Minimize to card
                 </button>
               </div>
               <p className="set-hint">
-                Opening an external app (or saying "minimize yourself") gently tucks ROOKI into a
-                small icon. Click the icon (or tray → Show ROOKI) to come back. Settings persist.
+                Tucks ROOKI into a compact always-on-top card with live status rings and a
+                Maximize button. Opening an external app minimizes to the card automatically.
               </p>
             </div>
           )}
@@ -405,7 +350,8 @@ export default function SettingsModal({ open, settings, onChange, onClose, onCle
         </div>
 
         <div className="modal-foot">
-          <button className="set-btn" onClick={onClose}>Done</button>
+          <span className="settings-foot-note">Changes save instantly</span>
+          <button className="set-btn primary" onClick={onClose}>Done</button>
         </div>
       </div>
     </div>

@@ -3,426 +3,441 @@
 <head>
 <meta charset="utf-8" />
 <style>
+  @font-face { font-family: "Monexa"; src: local("TRT Monexa"), local("Segoe UI"); }
   :root {
-    --isize: 48px;
-    --iop: 0.7;
-    --cop: 0.92;
+    --bg0: #040208;
+    --ink: #ece7ff;
+    --ink-dim: rgba(232, 226, 255, 0.55);
+    --violet-soft: #a78bfa;
+    --font-body: "Calior", "Segoe UI", system-ui, -apple-system, sans-serif;
+    --font-label: "TRT Monexa", "Segoe UI", system-ui, sans-serif;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body {
     background: transparent;
     overflow: hidden;
     user-select: none;
-    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    font-family: var(--font-body);
   }
   #app { position: relative; width: 100vw; height: 100vh; }
 
-  /* ---------------- floating icon ---------------- */
-  .float-ui { position: absolute; inset: 0; }
-  body.mode-minimized .float-ui { display: none; }
-  .ficon {
+  /* ---------------- minimized card (app theme) ---------------- */
+  .minicard {
+    --st: 139, 92, 246;
+    display: flex;
     position: absolute;
-    left: 50%;
-    bottom: 16px;
-    transform: translateX(-50%);
-    width: var(--isize);
-    height: var(--isize);
-    border-radius: 50%;
-    background: radial-gradient(circle at 32% 28%, #2a2340, #14101f 68%);
-    border: 1px solid rgba(139, 92, 246, 0.45);
+    inset: 8px;
+    flex-direction: column;
+    border-radius: 22px;
+    background:
+      radial-gradient(120% 90% at 50% 112%, rgba(76, 29, 149, 0.42), transparent 62%),
+      radial-gradient(90% 60% at 8% -8%, rgba(139, 92, 246, 0.16), transparent 60%),
+      linear-gradient(168deg, #0c0817 0%, var(--bg0) 54%, #090514 100%);
+    border: 1px solid rgba(167, 139, 250, 0.24);
     box-shadow:
-      0 4px 18px rgba(0, 0, 0, 0.55),
-      0 0 14px rgba(139, 92, 246, 0.35);
-    display: grid;
-    place-items: center;
-    cursor: default;
+      0 22px 54px rgba(0, 0, 0, 0.68),
+      0 0 36px rgba(139, 92, 246, 0.2),
+      inset 0 1px 0 rgba(255, 255, 255, 0.06);
     -webkit-app-region: drag;
-    opacity: var(--iop);
+    overflow: hidden;
   }
-  .ficon .glyph {
-    font-weight: 700;
-    font-size: calc(var(--isize) * 0.52);
-    letter-spacing: -1px;
-    color: #e9e4ff;
-    text-shadow: 0 0 10px currentColor;
-    pointer-events: none;
-  }
-  .ficon::after { /* state halo */
+  .minicard[data-state="listening"] { --st: 167, 139, 250; }
+  .minicard[data-state="thinking"],
+  .minicard[data-state="researching"] { --st: 196, 181, 253; }
+  .minicard[data-state="speaking"] { --st: 232, 121, 249; }
+  .minicard[data-state="completed"] { --st: 221, 214, 254; }
+  .minicard[data-state="notice"] { --st: 251, 191, 36; }
+  .minicard[data-state="error"] { --st: 251, 113, 133; }
+  .minicard::before {
     content: "";
     position: absolute;
-    inset: -4px;
-    border-radius: 50%;
-    border: 2px solid transparent;
-    transition: border-color 0.3s ease;
+    inset: 0;
+    background: repeating-linear-gradient(180deg, rgba(255, 255, 255, 0.012) 0 1px, transparent 1px 4px);
     pointer-events: none;
   }
-  .ficon[data-state="listening"]::after { border-color: rgba(34, 211, 238, 0.8); animation: pulse 1.6s ease-out infinite; }
-  .ficon[data-state="thinking"]::after { border-color: rgba(167, 139, 250, 0.8); animation: pulse 1.1s ease-out infinite; }
-  .ficon[data-state="speaking"]::after { border-color: rgba(244, 114, 182, 0.85); animation: pulse 0.7s ease-out infinite; }
-  .ficon[data-state="notice"]::after { border-color: rgba(251, 191, 36, 0.9); }
-  .ficon[data-state="error"]::after { border-color: rgba(251, 113, 133, 0.9); }
-  @keyframes pulse {
-    0% { transform: scale(0.85); opacity: 0.9; }
-    100% { transform: scale(1.35); opacity: 0; }
-  }
-  .ficon[data-state="listening"] { border-color: rgba(34, 211, 238, 0.5); }
-  .ficon[data-state="thinking"] { border-color: rgba(167, 139, 250, 0.55); }
-  .ficon[data-state="speaking"] { border-color: rgba(244, 114, 182, 0.55); }
-  .ficon[data-state="notice"] { border-color: rgba(251, 191, 36, 0.55); }
-  .ficon[data-state="error"] { border-color: rgba(251, 113, 133, 0.6); }
-
-  /* notification pip */
-  .pip {
-    position: absolute;
-    top: 2px;
-    right: 2px;
-    width: 10px;
-    height: 10px;
-    border-radius: 50%;
-    background: #fbbf24;
-    box-shadow: 0 0 8px rgba(251, 191, 36, 0.9);
-    display: none;
-    pointer-events: none;
-  }
-  .ficon.notify .pip { display: block; }
-
-  /* hover hint - the only discoverability affordance on a 0.5in icon */
-  .hint {
-    position: absolute;
-    left: calc(var(--isize) + 12px);
-    top: 50%;
-    transform: translateY(-50%);
-    white-space: nowrap;
-    font-size: 10.5px;
-    letter-spacing: 0.3px;
-    color: rgba(236, 231, 251, 0.75);
-    background: rgba(10, 8, 22, 0.55);
-    border: 1px solid rgba(139, 92, 246, 0.3);
-    border-radius: 8px;
-    padding: 4px 8px;
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 0.2s ease;
-    backdrop-filter: blur(6px);
-  }
-  .ficon:hover ~ .hint, .ficon:focus-visible ~ .hint { opacity: 1; }
-
-  /* ---------------- conversation panel ---------------- */
-  .rcon {
-    position: absolute;
-    left: 50%;
-    bottom: calc(var(--isize) + 34px);
-    transform: translateX(-50%) translateY(6px) scale(0.96);
-    width: max-content;
-    max-width: 340px;
-    background: rgba(18, 14, 30, var(--cop));
-    border: 1px solid rgba(139, 92, 246, 0.4);
-    border-radius: 14px;
-    padding: 8px 12px;
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5), 0 0 18px rgba(124, 58, 237, 0.18);
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 0.45s ease, transform 0.45s var(--spring, cubic-bezier(0.34, 1.56, 0.64, 1));
-    backdrop-filter: blur(10px);
-  }
-  .rcon.show { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
-  .rcon .row {
-    display: flex;
-    align-items: flex-start;
-    gap: 7px;
-    font-size: 12.5px;
-    line-height: 1.45;
-  }
-  .rcon .row + .row { margin-top: 6px; }
-  .rcon .chip {
-    flex: none;
-    margin-top: 1px;
-    padding: 1px 7px;
-    border-radius: 9px;
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.4px;
-    text-transform: uppercase;
-  }
-  .rcon .chip.you { background: rgba(34, 211, 238, 0.16); color: #67e8f9; }
-  .rcon .chip.roo { background: rgba(244, 114, 182, 0.16); color: #f9a8d4; }
-  .rcon .txt {
-    max-width: 280px;
-    display: -webkit-box;
-    -webkit-line-clamp: 3;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-    color: #ece7fb;
-  }
-
-  /* ---------------- minimized compact card ---------------- */
-  .minicard {
-    display: none;
-    position: absolute;
-    inset: 10px;
-    flex-direction: column;
-    align-items: center;
-    border-radius: 26px;
-    background:
-      radial-gradient(120% 80% at 50% 110%, rgba(37, 99, 235, 0.45), transparent 62%),
-      linear-gradient(165deg, #101d39 0%, #081326 52%, #0b1734 100%);
-    border: 1px solid rgba(125, 170, 255, 0.28);
-    box-shadow:
-      0 24px 60px rgba(0, 0, 0, 0.65),
-      0 0 42px rgba(37, 99, 235, 0.25),
-      inset 0 1px 0 rgba(255, 255, 255, 0.07);
-    -webkit-app-region: drag;
-    overflow: hidden;
-  }
-  body.mode-minimized .minicard { display: flex; }
 
   .mini-top {
+    position: relative;
+    z-index: 1;
     width: 100%;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 18px 18px 0;
+    padding: 11px 14px 0;
   }
   .mini-brand {
     display: flex;
     align-items: center;
     gap: 8px;
+    font-family: var(--font-label);
     font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.24em;
-    color: rgba(190, 210, 255, 0.75);
+    font-weight: 600;
+    letter-spacing: 0.32em;
+    color: var(--ink);
   }
-  .mini-brand i {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: #60a5fa;
-    box-shadow: 0 0 10px rgba(96, 165, 250, 0.9);
+  .mini-logo {
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+    object-fit: cover;
+    box-shadow: 0 0 12px rgba(139, 92, 246, 0.45);
+    pointer-events: none;
   }
   .mini-expand {
     -webkit-app-region: no-drag;
-    width: 34px;
-    height: 34px;
-    border-radius: 50%;
-    display: grid;
-    place-items: center;
-    color: rgba(214, 228, 255, 0.82);
-    background: rgba(255, 255, 255, 0.06);
-    border: 1px solid rgba(160, 190, 255, 0.18);
+    height: 26px;
+    padding: 0 10px 0 8px;
+    border-radius: 13px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-family: inherit;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    color: rgba(236, 231, 255, 0.9);
+    background: rgba(139, 92, 246, 0.14);
+    border: 1px solid rgba(167, 139, 250, 0.34);
     cursor: pointer;
-    transition: background 0.18s ease, color 0.18s ease, transform 0.18s ease;
+    transition: background 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
   }
   .mini-expand:hover {
-    background: rgba(96, 165, 250, 0.2);
-    color: #fff;
-    transform: scale(1.05);
+    background: rgba(139, 92, 246, 0.26);
+    box-shadow: 0 0 0 1px rgba(167, 139, 250, 0.35), 0 6px 16px -8px rgba(139, 92, 246, 0.8);
+    transform: translateY(-1px);
   }
+  .mini-expand:active { transform: scale(0.96); }
 
   .mini-body {
+    position: relative;
+    z-index: 1;
     width: 100%;
     flex: 1;
     min-height: 0;
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    padding: 22px 26px 0;
+    gap: 5px;
+    padding: 9px 15px 0;
+    overflow: hidden;
     pointer-events: none;
   }
+  .mini-you {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    width: 100%;
+    font-size: 10px;
+    line-height: 1.4;
+    color: var(--ink-dim);
+  }
+  .mini-you[hidden] { display: none; }
+  .mini-you b {
+    flex: none;
+    margin-top: 1px;
+    padding: 1px 5px;
+    border-radius: 6px;
+    border: 1px solid rgba(103, 232, 249, 0.28);
+    background: rgba(103, 232, 249, 0.08);
+    font-size: 7.5px;
+    font-weight: 700;
+    letter-spacing: 0.16em;
+    color: #67e8f9;
+  }
+  .mini-you span {
+    display: -webkit-box;
+    -webkit-line-clamp: 1;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    word-break: break-word;
+  }
   .mini-text {
-    font-size: 21px;
+    font-size: 14px;
     font-weight: 400;
-    line-height: 1.36;
-    letter-spacing: -0.01em;
-    color: #dbe6ff;
+    line-height: 1.42;
+    letter-spacing: -0.005em;
+    color: var(--ink);
     display: -webkit-box;
     -webkit-line-clamp: 3;
     -webkit-box-orient: vertical;
     overflow: hidden;
     word-break: break-word;
+    white-space: pre-wrap;
   }
-  .mini-sub {
-    margin-top: 8px;
-    font-size: 12.5px;
-    line-height: 1.45;
-    color: rgba(160, 186, 235, 0.8);
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-    word-break: break-word;
+  .mini-text.placeholder { color: rgba(196, 181, 253, 0.55); font-style: italic; }
+  .mini-text.typing::after {
+    content: "";
+    display: inline-block;
+    width: 1.5px;
+    height: 0.95em;
+    margin-left: 2px;
+    vertical-align: -0.12em;
+    background: var(--violet-soft);
+    animation: caretBlink 0.9s steps(1) infinite;
   }
-  .mini-sub:empty { display: none; }
+  @keyframes caretBlink { 50% { opacity: 0; } }
 
-  .mini-wave {
-    flex: 1;
-    width: calc(100% - 28px);
-    min-height: 84px;
+  .mini-foot {
+    position: relative;
+    z-index: 1;
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 2px 14px 13px;
+  }
+  .mini-status {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+  .mini-state {
+    font-family: var(--font-label);
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.3em;
+    color: rgb(var(--st));
+    text-shadow: 0 0 14px rgba(var(--st), 0.5);
+    transition: color 0.25s ease;
+    white-space: nowrap;
+  }
+  .mini-hint {
+    font-family: var(--font-label);
+    font-size: 8px;
+    letter-spacing: 0.2em;
+    text-transform: uppercase;
+    color: rgba(236, 231, 255, 0.24);
+  }
+
+  /* mic + live audio wave rings */
+  .mini-mic-wrap {
+    position: relative;
+    flex: none;
+    width: 42px;
+    height: 42px;
     display: grid;
     place-items: center;
-    margin: 4px 0 2px;
+    -webkit-app-region: no-drag;
+  }
+  .mic-wave {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 78px;
+    height: 78px;
+    transform: translate(-50%, -50%);
     pointer-events: none;
   }
-  .mini-wave svg { width: 100%; height: 100px; overflow: visible; }
-  .wave {
-    fill: none;
-    stroke-linecap: round;
-    transform-origin: 50% 50%;
-    vector-effect: non-scaling-stroke;
-  }
-  .w1 {
-    stroke: url(#wg1);
-    stroke-width: 1.8;
-    animation: wavePulse 3.4s ease-in-out infinite;
-  }
-  .w2 {
-    stroke: url(#wg2);
-    stroke-width: 1.5;
-    animation: wavePulse 2.6s ease-in-out infinite reverse;
-  }
-  .w3 {
-    stroke: rgba(147, 197, 253, 0.55);
-    stroke-width: 1.2;
-    stroke-dasharray: 3 7;
-    animation: waveDash 5s linear infinite;
-  }
-  @keyframes wavePulse {
-    0%, 100% { transform: scaleY(0.55); opacity: 0.5; }
-    50% { transform: scaleY(1); opacity: 1; }
-  }
-  @keyframes waveDash {
-    to { stroke-dashoffset: -100; }
-  }
-  .minicard[data-state="listening"] .w1 { animation-duration: 1.7s; }
-  .minicard[data-state="listening"] .w2 { animation-duration: 1.3s; }
-  .minicard[data-state="thinking"] .w1 { animation-duration: 2.2s; }
-  .minicard[data-state="thinking"] .w2 { animation-duration: 1.7s; }
-  .minicard[data-state="speaking"] .w1 { animation-duration: 1.1s; }
-  .minicard[data-state="speaking"] .w2 { animation-duration: 0.85s; }
-  .minicard[data-state="notice"] .w1 { animation-duration: 2.8s; }
-  .minicard[data-state="notice"] .w2 { animation-duration: 2.2s; }
-
   .mini-mic {
-    -webkit-app-region: no-drag;
-    flex: none;
-    width: 64px;
-    height: 64px;
-    margin: 0 auto 26px;
+    position: relative;
+    z-index: 1;
+    width: 40px;
+    height: 40px;
     border-radius: 50%;
     display: grid;
     place-items: center;
-    background: #f4f7ff;
-    color: #0a1226;
-    cursor: pointer;
+    color: var(--ink);
+    background: radial-gradient(circle at 50% 50%, rgba(var(--st), 0.2), rgba(var(--st), 0.06));
+    border: 1px solid rgba(var(--st), 0.62);
     box-shadow:
-      0 0 0 6px rgba(59, 130, 246, 0.15),
-      0 0 34px rgba(59, 130, 246, 0.55),
-      0 10px 24px rgba(0, 0, 0, 0.45);
-    transition: transform 0.18s ease, box-shadow 0.18s ease;
+      0 0 0 3px rgba(var(--st), 0.08),
+      0 0 22px -4px rgba(var(--st), 0.7);
+    cursor: pointer;
+    transition: transform 0.18s ease, box-shadow 0.25s ease;
   }
   .mini-mic:hover { transform: scale(1.06); }
-  .mini-mic:active { transform: scale(0.98); }
+  .mini-mic:active { transform: scale(0.95); }
   .minicard[data-state="listening"] .mini-mic,
+  .minicard[data-state="thinking"] .mini-mic,
+  .minicard[data-state="researching"] .mini-mic,
   .minicard[data-state="speaking"] .mini-mic {
-    animation: micPulse 1.6s ease-in-out infinite;
+    animation: micBreathe 1.8s ease-in-out infinite;
   }
-  @keyframes micPulse {
-    50% {
-      box-shadow:
-        0 0 0 12px rgba(59, 130, 246, 0.12),
-        0 0 46px rgba(59, 130, 246, 0.8),
-        0 10px 24px rgba(0, 0, 0, 0.45);
-    }
+  @keyframes micBreathe {
+    50% { box-shadow: 0 0 0 5px rgba(var(--st), 0.12), 0 0 30px rgba(var(--st), 0.85); }
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .ficon::after, .rcon, .ficon, .wave, .mini-mic { transition: none !important; animation: none !important; }
+    .mini-mic, .mini-text.typing::after { transition: none !important; animation: none !important; }
   }
 </style>
 </head>
 <body>
   <div id="app">
-    <div class="float-ui">
-      <div class="ficon" id="ficon" data-state="idle" title="ROOKI - click to open, right-click for menu" tabindex="0">
-        <span class="glyph">R</span>
-        <span class="pip"></span>
-      </div>
-      <div class="hint">click: open ROOKI - right-click: menu</div>
-      <div class="rcon" id="rcon" aria-live="polite">
-        <div class="row"><span class="chip you">You</span><span class="txt" id="ruser"></span></div>
-        <div class="row"><span class="chip roo">Rooki</span><span class="txt" id="rroo"></span></div>
-      </div>
-    </div>
-
     <div class="minicard" id="minicard" data-state="idle">
       <div class="mini-top">
-        <span class="mini-brand"><i></i>ROOKI</span>
+        <span class="mini-brand">
+          <img class="mini-logo" src="../public/favicon.png" alt="ROOKI" draggable="false" />
+          ROOKI
+        </span>
         <button class="mini-expand" id="miniExpand" title="Maximize ROOKI" aria-label="maximize ROOKI">
-          <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
             <path d="M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5 9 7M2.5 13.5 7 9" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
+          <span>Maximize</span>
         </button>
       </div>
       <div class="mini-body">
+        <div class="mini-you" id="miniYou" hidden><b>YOU</b><span id="miniUser"></span></div>
         <div class="mini-text" id="miniText">How can I help?</div>
-        <div class="mini-sub" id="miniSub"></div>
       </div>
-      <div class="mini-wave" aria-hidden="true">
-        <svg viewBox="0 0 260 100" preserveAspectRatio="none">
-          <defs>
-            <linearGradient id="wg1" x1="0" y1="0" x2="1" y2="0">
-              <stop offset="0" stop-color="#60a5fa" stop-opacity="0"/>
-              <stop offset="0.28" stop-color="#60a5fa" stop-opacity="0.85"/>
-              <stop offset="0.5" stop-color="#e0ecff" stop-opacity="1"/>
-              <stop offset="0.72" stop-color="#60a5fa" stop-opacity="0.85"/>
-              <stop offset="1" stop-color="#60a5fa" stop-opacity="0"/>
-            </linearGradient>
-            <linearGradient id="wg2" x1="0" y1="0" x2="1" y2="0">
-              <stop offset="0" stop-color="#818cf8" stop-opacity="0"/>
-              <stop offset="0.3" stop-color="#818cf8" stop-opacity="0.8"/>
-              <stop offset="0.5" stop-color="#c7d2fe" stop-opacity="0.95"/>
-              <stop offset="0.7" stop-color="#818cf8" stop-opacity="0.8"/>
-              <stop offset="1" stop-color="#818cf8" stop-opacity="0"/>
-            </linearGradient>
-          </defs>
-          <path class="wave w2" d="M4 52 C 38 52, 50 14, 84 50 S 124 88, 158 52 S 198 20, 230 50 S 248 60, 256 52"/>
-          <path class="wave w1" d="M4 50 C 32 50, 42 28, 68 50 S 108 74, 136 50 S 176 26, 204 50 S 238 68, 256 50"/>
-          <path class="wave w3" d="M4 50 C 44 50, 64 38, 94 50 S 140 64, 170 50 S 212 40, 256 50"/>
-        </svg>
+      <div class="mini-foot">
+        <div class="mini-status">
+          <span class="mini-state" id="miniState" role="status" aria-live="polite">READY</span>
+          <span class="mini-hint">drag to move</span>
+        </div>
+        <div class="mini-mic-wrap">
+          <canvas class="mic-wave" id="micWave" width="156" height="156" aria-hidden="true"></canvas>
+          <button class="mini-mic" id="miniMic" title="Restore ROOKI" aria-label="restore ROOKI">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+              <rect x="9" y="2.5" width="6" height="11" rx="3" stroke="currentColor" stroke-width="1.8"/>
+              <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+            </svg>
+          </button>
+        </div>
       </div>
-      <button class="mini-mic" id="miniMic" title="Restore ROOKI" aria-label="restore ROOKI">
-        <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-          <rect x="9" y="2.5" width="6" height="11" rx="3" stroke="currentColor" stroke-width="1.7"/>
-          <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
-        </svg>
-      </button>
     </div>
   </div>
   <script>
     const $ = (s) => document.querySelector(s);
-    const icon = $("#ficon");
-    const bubble = $("#rcon");
-    const userTxt = $("#ruser");
-    const roo = $("#rroo");
-    const card = $("#minicard");
+    const card = $(".minicard");
     const miniText = $("#miniText");
-    const miniSub = $("#miniSub");
-    let fadeTimer = null;
-    let latest = null;
+    const miniYou = $("#miniYou");
+    const miniUser = $("#miniUser");
+    const miniState = $("#miniState");
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    let typeTimer = null;
+    const convo = { user: "", reply: "" };
+    let phase = "idle";
+
+    const STATE_LABEL = {
+      idle: "READY",
+      completed: "READY",
+      listening: "LISTENING",
+      thinking: "THINKING",
+      researching: "RESEARCHING",
+      speaking: "SPEAKING",
+      notice: "NOTICE",
+      error: "ERROR",
+    };
+    const STATE_RGB = {
+      idle: [139, 92, 246],
+      completed: [221, 214, 254],
+      listening: [167, 139, 250],
+      thinking: [196, 181, 253],
+      researching: [196, 181, 253],
+      speaking: [232, 121, 249],
+      notice: [251, 191, 36],
+      error: [251, 113, 133],
+    };
+
+    /* live audio wave rings around the mic: 3 reactive rings driven by the
+       main renderer's amplitude, with a gentle pulse when idle/active */
+    const wave = $("#micWave");
+    const wctx = wave.getContext("2d");
+    const WAVE_SIZE = 78;
+    const dpr = window.devicePixelRatio || 1;
+    wave.width = WAVE_SIZE * dpr;
+    wave.height = WAVE_SIZE * dpr;
+    wctx.scale(dpr, dpr);
+    let audioLevel = 0;
+    let smoothLevel = 0;
+
+    function drawWave(now) {
+      requestAnimationFrame(drawWave);
+      if (reduceMotion) return;
+      const t = now * 0.001;
+      const active = phase === "listening" || phase === "thinking" || phase === "researching" || phase === "speaking";
+      smoothLevel += (audioLevel - smoothLevel) * 0.2;
+      const pulse = active ? 0.26 + 0.16 * Math.sin(t * 5.2) : 0;
+      const eff = Math.max(0, Math.min(1, Math.max(smoothLevel, pulse)));
+      const rgb = STATE_RGB[phase] || STATE_RGB.idle;
+      const cx = WAVE_SIZE / 2;
+      const cy = WAVE_SIZE / 2;
+      wctx.clearRect(0, 0, WAVE_SIZE, WAVE_SIZE);
+      const rings = 3;
+      for (let i = 0; i < rings; i++) {
+        const base = 21 + i * 4.6;
+        const amp = (active ? 1.2 + eff * 5.2 : 0.55) * (1 - i * 0.16);
+        const dir = i % 2 ? -1 : 1;
+        const speed = (active ? (phase === "speaking" ? 4.4 : 2.8) : 1.1) * dir;
+        wctx.beginPath();
+        for (let s = 0; s <= 72; s++) {
+          const a = (Math.PI * 2 * s) / 72;
+          const wob =
+            Math.sin(a * (3 + i) + t * speed + i * 1.7) * amp * 0.62 +
+            Math.sin(a * 2 - t * speed * 0.6 + i * 0.9) * amp * 0.38;
+          const r = base + wob;
+          const x = cx + Math.cos(a) * r;
+          const y = cy + Math.sin(a) * r;
+          if (s === 0) wctx.moveTo(x, y);
+          else wctx.lineTo(x, y);
+        }
+        wctx.closePath();
+        const alpha = (active ? 0.62 : 0.3) * (1 - i * 0.24) + eff * 0.2;
+        wctx.strokeStyle = `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${Math.min(0.9, alpha).toFixed(3)})`;
+        wctx.lineWidth = i === 0 ? 1.5 : 1.1;
+        wctx.stroke();
+      }
+    }
+    requestAnimationFrame(drawWave);
+
+    function clearTyping() {
+      if (typeTimer) { clearInterval(typeTimer); typeTimer = null; }
+      miniText.classList.remove("typing");
+    }
+
+    function typeReply(full) {
+      clearTyping();
+      miniText.classList.remove("placeholder");
+      if (reduceMotion || !full) {
+        miniText.textContent = full;
+        return;
+      }
+      let i = 0;
+      miniText.textContent = "";
+      miniText.classList.add("typing");
+      const stepMs = full.length > 220 ? 10 : 18;
+      typeTimer = setInterval(() => {
+        i += 1;
+        miniText.textContent = full.slice(0, i);
+        if (i >= full.length) clearTyping();
+      }, stepMs);
+    }
+
+    function renderText() {
+      clearTyping();
+      miniYou.hidden = !convo.user;
+      miniUser.textContent = convo.user;
+      miniText.classList.remove("placeholder");
+      if (phase === "listening") {
+        miniText.textContent = "Listening…";
+        miniText.classList.add("placeholder");
+      } else if (phase === "thinking" || phase === "researching") {
+        miniText.textContent = "Thinking…";
+        miniText.classList.add("placeholder");
+      } else if (convo.reply) {
+        typeReply(convo.reply);
+      } else if (convo.user) {
+        miniText.textContent = convo.user;
+      } else {
+        miniText.textContent = "How can I help?";
+        miniText.classList.add("placeholder");
+      }
+    }
 
     function setState(s) {
       const st = s || "idle";
-      icon.setAttribute("data-state", st);
+      phase = st;
       card.setAttribute("data-state", st);
-    }
-    function applySettings(s) {
-      const root = document.documentElement.style;
-      if (s.size) root.setProperty("--isize", Math.round(s.size) + "px");
-      if (typeof s.opacity === "number") root.setProperty("--iop", s.opacity);
-      if (typeof s.convOpacity === "number") root.setProperty("--cop", s.convOpacity);
-      latest = s || latest;
-    }
-    function applyMode(mode) {
-      document.body.classList.toggle("mode-minimized", mode === "minimized");
+      miniState.textContent = STATE_LABEL[st] || "READY";
+      if (st === "listening" || st === "thinking" || st === "researching") {
+        renderText();
+      } else if (st === "idle" || st === "completed" || st === "error") {
+        if (!convo.user && !convo.reply) renderText();
+      }
     }
 
     function showConv(payload, maybeRooki, maybeOpts) {
@@ -436,47 +451,22 @@
         rooki = maybeRooki;
         opts = maybeOpts;
       }
-      const s = latest || {};
-      const fadeMs = (opts && opts.fadeMs) || s.fadeMs || 5000;
-      const state = (opts && opts.state) || "speaking";
-      userTxt.textContent = user || "";
-      roo.textContent = rooki || "";
-      userTxt.parentElement.style.display = user ? "" : "none";
-      miniText.textContent = user || rooki || "How can I help?";
-      miniSub.textContent = user && rooki ? rooki : "";
-      if (!user && !rooki) {
-        bubble.classList.remove("show");
-        return;
-      }
-      bubble.classList.add("show");
-      icon.classList.remove("notify");
-      setState(state);
-      clearTimeout(fadeTimer);
-      fadeTimer = setTimeout(() => {
-        bubble.classList.remove("show");
-        if (!document.body.classList.contains("mode-minimized")) setState("idle");
-      }, fadeMs);
+      if (!user && !rooki) return;
+      convo.user = user || "";
+      convo.reply = rooki || "";
+      setState((opts && opts.state) || "speaking");
+      renderText();
     }
 
-    /* hydrate + wire (rookiFloat comes from the preload contextBridge) */
-    window.rookiFloat.settingsGet().then(applySettings);
-    window.rookiFloat.onSettings(applySettings);
-    window.rookiFloat.onMode(applyMode);
     window.rookiFloat.onConv(showConv);
     window.rookiFloat.onState(setState);
-    window.rookiFloat.onNotify((n) => {
-      icon.classList.add("notify");
-      showConv("", n && n.text ? n.text : "", { state: "notice", fadeMs: 6000 });
-    });
-    icon.addEventListener("click", () => window.rookiFloat.restore());
-    icon.addEventListener("dblclick", () => window.rookiFloat.restore());
-    icon.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); window.rookiFloat.restore(); }
-    });
-    icon.addEventListener("contextmenu", (e) => {
-      e.preventDefault();
-      window.rookiFloat.menu();
-    });
+    if (window.rookiFloat.onAudio) {
+      window.rookiFloat.onAudio((v) => {
+        const n = Number(v);
+        audioLevel = Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0;
+      });
+    }
+    window.rookiFloat.onNotify((n) => showConv("", n && n.text ? n.text : "", { state: "notice" }));
     $("#miniMic").addEventListener("click", () => window.rookiFloat.restore());
     $("#miniExpand").addEventListener("click", () => window.rookiFloat.maximize());
     card.addEventListener("dblclick", () => window.rookiFloat.maximize());
