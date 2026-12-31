@@ -523,7 +523,6 @@ const TOOLS: ToolDef[] = [
       const confirmPending = !!session.pending && isGoalConfirm(deps.userText);
       const answer = session.asked ? deps.userText : undefined;
       const outcome = await runGoal(session, {
-        maxSteps: 12,
         observe: async (): Promise<GoalObservation> => {
           const look = toolByName("screen.look");
           if (!look) return { activeWindow: "", text: "", elements: [] };

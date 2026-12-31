@@ -638,6 +638,7 @@ export function DataPanel({
   mediaOpen,
   lang,
   onClose,
+  onQueueChange,
 }: {
   open: boolean;
   chart: ChartData | null;
@@ -647,6 +648,7 @@ export function DataPanel({
   mediaOpen: boolean;
   lang: Lang;
   onClose: () => void;
+  onQueueChange?: (queue: { videoId: string; title: string }[]) => void;
 }) {
   const showDiagram = diagramOpen && !!diagram?.imageDataUrl;
   const showMedia = !showDiagram && mediaOpen && !!media;
@@ -706,9 +708,9 @@ export function DataPanel({
               </div>
             </div>
           )}
-          {/* media stays mounted while mediaOpen so background music keeps playing
-              even when the left panel is showing a diagram or chart */}
-          {media && mediaOpen && (
+          {/* media stays mounted whenever a track exists so background music keeps
+              playing even when the media tab is closed/minimized or another panel shows */}
+          {media && (
             <div
               className="panel-body"
               style={{
@@ -720,7 +722,7 @@ export function DataPanel({
                 padding: 0,
               }}
             >
-              <MediaWidget media={media} lang={lang} />
+              <MediaWidget media={media} lang={lang} onQueueChange={onQueueChange} />
             </div>
           )}
           {!showDiagram && !showMedia && chart && (
@@ -756,7 +758,15 @@ export function DataPanel({
    produced, advances tracks internally, and answers voice commands arriving
    on the "rooki-media" window event dispatched by media.control. */
 
-function MediaWidget({ media, lang }: { media: MediaItem | null; lang: Lang }) {
+function MediaWidget({
+  media,
+  lang,
+  onQueueChange,
+}: {
+  media: MediaItem | null;
+  lang: Lang;
+  onQueueChange?: (queue: { videoId: string; title: string }[]) => void;
+}) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [idx, setIdx] = useState<number>(media?.index ?? 0);
@@ -785,10 +795,11 @@ function MediaWidget({ media, lang }: { media: MediaItem | null; lang: Lang }) {
       : media?.embedUrl?.match(/embed\/([a-zA-Z0-9_-]{11})/)?.[1];
   const currentTitle = queue?.[idx]?.title ?? media?.track?.title ?? media?.query ?? "";
 
-  /* reset index when a NEW search replaces the item */
+  /* reset index only when a NEW search replaces the item (queue appends keep position) */
+  const mediaKey = `${media?.kind ?? ""}|${media?.query ?? ""}|${media?.embedUrl ?? ""}`;
   useEffect(() => {
     setIdx(media?.index ?? 0);
-  }, [media]);
+  }, [mediaKey]);
 
   const ytCommand = (func: string) => {
     frameRef.current?.contentWindow?.postMessage(
@@ -852,10 +863,11 @@ function MediaWidget({ media, lang }: { media: MediaItem | null; lang: Lang }) {
         const t = detail?.track;
         if (t?.videoId) {
           const item = { videoId: t.videoId, title: t.title || "Untitled" };
-          setQueueState((q) => {
-            if (q.some((x) => x.videoId === item.videoId)) return q;
-            return [...q, item];
-          });
+          if (!queueState.some((x) => x.videoId === item.videoId)) {
+            const nextQueue = [...queueState, item];
+            setQueueState(nextQueue);
+            onQueueChange?.(nextQueue);
+          }
           flag.__rookiMediaQueued = item;
           flag.__rookiMediaHandled = true;
         }

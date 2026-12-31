@@ -44,6 +44,7 @@ import {
   parseLocatePhrase,
   parseRoutePhrase,
   parseQueuePhrase,
+  parseChangeSongPhrase,
   bi,
   type Bi,
   type ChartData,
@@ -254,11 +255,8 @@ export default function App() {
     sizes: layoutSizes,
   };
   const mediaRef = useRef<MediaItem | null>(null);
-  const mediaOpenRef = useRef(false);
   const mediaPlayingRef = useRef(false);
-  const pendingMediaTaskRef = useRef<{ raw: string; lang: Lang } | null>(null);
   mediaRef.current = media;
-  mediaOpenRef.current = mediaOpen;
 
   useEffect(() => {
     const onMediaState = (e: Event) => {
@@ -1865,7 +1863,6 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
     const deps = () => makeDeps(raw, lang);
     return {
       onEvent: (text: string) => pushMsg({ role: "ai", text }),
-      maxSteps: 12,
       observe: async (): Promise<GoalObservation> => {
         const r = await executeTool(toolByName("screen.look") as ToolDef, { image: false }, deps());
         if (!r.ok) return { activeWindow: "", text: "", elements: [] };
@@ -2158,6 +2155,25 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
       };
     }
 
+    /* change the track by name: replace current playback with the named song */
+    const changeQuery = parseChangeSongPhrase(raw);
+    if (changeQuery) {
+      return {
+        run: async () => {
+          const name = /\bvideo\b/i.test(raw) ? "video.play" : "music.play";
+          const r = await executeTool(toolByName(name) as ToolDef, { query: changeQuery }, deps());
+          if (r.ok && r.data) {
+            setMedia(r.data as MediaItem);
+            mediaPlayingRef.current = true;
+            setDiagramOpen(false);
+            setMediaOpen(true);
+            setDataOpen(true);
+          }
+          quickReply(r.ok ? r.summary || `Playing "${changeQuery}".` : r.error || `Couldn't play "${changeQuery}".`);
+        },
+      };
+    }
+
     /* image-editing context ("brightness of the image") is NOT the display */
     if (/image|photo|picture|pic|图片|照片|海报|图像/.test(t)) return null;
 
@@ -2187,10 +2203,12 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
           : null;
 
     if (!target) {
-      const mPrev = /\bprevious\b|上一首|上一曲|回头/.test(t);
-      const mNext = /\bnext\b|\bskip\b|下一首|下一曲|切歌|换一首/.test(t);
-      const mPause = /\bpause\b|暂停|停一下/.test(t);
-      const mResume = /\bresume\b|继续|接着放|再放/.test(t);
+      /* transport only for bare commands — "next song by X" / "换一首 X" stay for the AI */
+      const tc = t.replace(/\b(?:please|rooki)\b/g, " ").replace(/\s+/g, " ").trim();
+      const mPrev = /^(?:(?:previous|prev|go\s+back|back)(?:\s+(?:song|track|one))?|上一首(?:歌|歌曲)?|上一曲)$/.test(tc);
+      const mNext = /^(?:(?:next|skip|next\s+(?:song|track|one)|skip\s+(?:this\s+)?(?:song|track|one)?|play\s+next)|下一首(?:歌|歌曲)?|下一曲|切歌|换一首(?:歌|歌曲)?|换首歌)$/.test(tc);
+      const mPause = /^(?:pause|暂停|停一下)$/.test(tc) || /\bpause\b|暂停/.test(t);
+      const mResume = /^(?:resume|continue|继续|接着放|继续播放)$/.test(tc);
       if (!mPrev && !mNext && !mPause && !mResume) return null;
       const action = mPause ? "pause" : mResume ? "resume" : mNext ? "next" : "previous";
       return {
@@ -2318,8 +2336,8 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
     floatConversation(raw, "", "thinking");
     /* keep research/images/chart data so tabs can be reopened on command;
        a new research or chart request overwrites it */
-    /* media keeps playing when chosen as background or when the command is
-       itself about media (play/pause/queue) */
+    /* unrelated tasks minimize the media tab, but the widget stays mounted and
+       the song keeps playing in the background */
     if (
       !keepMusic &&
       !/\b(?:play|song|songs|music|video|pause|resume|next|previous|queue|add|put|track|playlist)\b/i.test(raw)
@@ -2350,8 +2368,10 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
 
   const BACKGROUND_WORDS =
     /\b(?:in|to)\s+(?:the\s+)?background|keep\s+(?:the\s+)?(?:music|song|it|playing|music\s+playing)|(?:music|song)\s+(?:keeps?|can|should|continues?)\s+(?:playing|continue|play)|while\s+(?:the\s+)?(?:music|song|it)\s+(?:plays?|keeps?\s+playing|continues?)|continue\s+playing|don'?t\s+(?:stop|close|pause)\s+(?:the\s+)?(?:music|song|player)|background\s+music|music\s+in\s+(?:the\s+)?background/i;
-  const STOP_MUSIC_WORDS =
-    /\b(?:stop|close|turn\s+off|shut\s+down|kill|pause)\s+(?:the\s+|that\s+|this\s+)?(?:music|song|songs|track|playback|player|video|it|tab)\b|\bwithout\s+(?:the\s+)?(?:music|any\s+music|sound)\b|\bno\s+music\b|\b(?:music|song)\s+(?:off|stopped)\b/i;
+  const CLOSE_MUSIC_WORDS =
+    /\b(?:stop|close|turn\s+off|shut\s+down|shut|kill|remove|end)\s+(?:the\s+|that\s+|this\s+)?(?:music|song|songs|track|playback|player|video|it|tab)\b|\bwithout\s+(?:the\s+)?(?:music|any\s+music|sound)\b|\bno\s+music\b|\b(?:music|song)\s+(?:off|stopped)\b/i;
+  const SYSTEM_NEUTRAL =
+    /\b(?:volume|mute|unmute|louder|quieter|brightness|brighter|dimmer|wifi|wi-fi|bluetooth|system\s+info|storage|battery|time|date|weather|temperature)\b|音量|亮度|静音|时间|日期|天气/i;
 
   const isMediaOwnCommand = (raw: string): boolean => {
     const s = raw.trim();
@@ -2372,83 +2392,30 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
     return false;
   };
 
-  const looksLikeTask = (raw: string): boolean =>
-    !!parseRoutePhrase(raw) ||
-    !!parseLocatePhrase(raw) ||
-    !!parseUiPhrase(raw) ||
-    !!parseGoalCommand(raw) ||
-    !!parseAppPhrase(raw) ||
-    !!parseCursorPhrase(raw) ||
-    !!parseFilePhrase(raw) ||
-    /\b(?:remind|research|search|look\s+up|google|find|open|launch|start|close|show|make|create|set|turn|write|read|save|draw|paint|sketch|summari[sz]e|compare|translate|explain|check|send|schedule|order|book|call|increase|decrease|volume|brightness|minimi[sz]e|maximi[sz]e|locate|navigate|directions?|what(?:'s| is) the (?:weather|time|date))\b/i.test(
-      raw
-    );
-
   const send = (raw: string) => {
     const lang: Lang = /[\u4e00-\u9fa5]/.test(raw) ? "zh" : "en";
     langRef.current = lang;
     lastUserRef.current = raw;
 
-    /* waiting for the user's answer about what to do with playing media */
-    const pending = pendingMediaTaskRef.current;
-    if (pending) {
-      const t = raw.toLowerCase();
-      const explicitKeep = /\b(?:background|keep\s+(?:it\s+|the\s+music\s+|the\s+song\s+)?playing|continue\s+playing|don'?t\s+stop|keep\s+the\s+music|keep\s+music|music\s+on)\b/.test(t);
-      const explicitStop = /\b(?:stop|close|shut|turn\s+off|off|pause|cancel|no|quit|remove|end)\b/.test(t);
-      const keep = explicitKeep || (!explicitStop && /\b(?:yes|ok|okay|sure|playing|continue|background|play)\b/.test(t));
-      const stop = !keep && explicitStop;
-      if (!keep && !stop) {
-        pushMsg({ role: "user", text: raw });
-        if (/\b(?:never\s*mind|forget\s+it|abort)\b/i.test(t)) {
-          pendingMediaTaskRef.current = null;
-          quickReply(lang === "zh" ? "好的，什么都不做，音乐继续播放。" : "Okay, cancelling that - the music keeps playing.");
-        } else {
-          quickReply(
-            lang === "zh"
-              ? "要我把音乐留在后台继续播放，还是停止并关闭播放器？"
-              : "Should I keep the music playing in the background, or stop it and close the player?"
-          );
-        }
-        return;
-      }
-      pendingMediaTaskRef.current = null;
-      pushMsg({ role: "user", text: raw });
-      if (stop) {
-        stopMusic();
-        quickReply(lang === "zh" ? "已停止音乐，继续处理任务。" : "Music stopped. Doing that now.");
-        dispatchTask(pending.raw, pending.lang, false);
-      } else {
-        quickReply(lang === "zh" ? "音乐会在后台继续播放。" : "I'll keep the music playing in the background.");
-        dispatchTask(pending.raw, pending.lang, true);
-      }
-      return;
-    }
+    const mediaActive = !!mediaRef.current && mediaPlayingRef.current;
+    const compound = /\b(?:and|then|while|after)\b/i.test(raw);
 
-    /* music is playing and a different task arrives: ask background vs close
-       unless the command itself already says which to do */
-    const mediaActive = !!mediaRef.current && mediaOpenRef.current && mediaPlayingRef.current;
-    if (mediaActive && looksLikeTask(raw) && !isMediaOwnCommand(raw)) {
-      const title = mediaRef.current?.track?.title || mediaRef.current?.query || (lang === "zh" ? "音乐" : "music");
-      if (BACKGROUND_WORDS.test(raw)) {
-        dispatchTask(raw, lang, true);
-        return;
-      }
-      if (STOP_MUSIC_WORDS.test(raw)) {
+    /* explicit "close/stop the music" (with or without a task attached) */
+    if (mediaActive && CLOSE_MUSIC_WORDS.test(raw) && !/\bpause\b/i.test(raw)) {
+      if (compound) {
         stopMusic();
         dispatchTask(raw, lang, false);
         return;
       }
       pushMsg({ role: "user", text: raw });
-      pendingMediaTaskRef.current = { raw, lang };
-      quickReply(
-        lang === "zh"
-          ? `正在播放「${title}」。要我在后台继续播放，还是停止并关闭播放器，然后执行任务？`
-          : `"${title}" is playing. Should I keep the music playing in the background while I do that, or stop it and close the player?`
-      );
+      stopMusic();
+      quickReply(lang === "zh" ? "音乐已停止。" : "Music stopped.");
       return;
     }
 
-    dispatchTask(raw, lang, false);
+    /* system controls and media commands never disturb or hide the playing song */
+    const keepPanel = isMediaOwnCommand(raw) || SYSTEM_NEUTRAL.test(raw) || BACKGROUND_WORDS.test(raw);
+    dispatchTask(raw, lang, keepPanel);
   };
 
   /* ---------------- render ---------------- */
@@ -2705,6 +2672,7 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
           media={media}
           mediaOpen={mediaOpen}
           lang={langRef.current}
+          onQueueChange={(queue) => setMedia((m) => (m ? { ...m, queue } : m))}
           onClose={() => {
             setDataOpen(false);
             setDiagramOpen(false);

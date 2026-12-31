@@ -8,6 +8,9 @@ import type { ImageRef } from "./research";
 
 export type GoalKind = "computer" | "draw" | "order";
 
+/* hard ceiling per task; high enough for real multi-app chores, still bounded if the model loops */
+export const DEFAULT_GOAL_MAX_STEPS = 40;
+
 export interface GoalObservation {
   activeWindow: string;
   text: string;
@@ -295,7 +298,7 @@ export async function runGoal(
   io: GoalIO,
   opts: { confirmPending?: boolean; answer?: string } = {}
 ): Promise<GoalOutcome> {
-  const maxSteps = Math.max(1, io.maxSteps ?? 12);
+  const maxSteps = Math.max(1, io.maxSteps ?? DEFAULT_GOAL_MAX_STEPS);
   const emit = (t: string) => io.onEvent?.(t);
 
   /* the user's reply to the task's own question becomes the decision context */

@@ -251,14 +251,24 @@ export function parseQueuePhrase(raw: string): string | null {
   const t = String(raw ?? "")
     .trim()
     .replace(/^(?:please|hey\s+rooki|rooki|can\s+you|could\s+you|would\s+you)[,\s]+/i, "")
-    .replace(/[.!?]+$/g, "")
+    .replace(/^also\s+/i, "")
+    .replace(/[.!?。！？]+$/g, "")
     .replace(/\s+/g, " ")
     .trim();
-  if (!t || /[\u4e00-\u9fa5]/.test(t)) return null;
+  if (!t) return null;
+  if (/[\u4e00-\u9fa5]/.test(t)) {
+    const zh =
+      /^(?:把|将)?(.+?)(?:加入|加到|添加到|放进|放到)(?:播放)?(?:队列|列表|歌单)$/.exec(t) ||
+      /^(?:下一首|接下来)(?:播放|放)\s*(.+)$/.exec(t) ||
+      /^(?:排队|点播)\s*(.+)$/.exec(t);
+    if (!zh) return null;
+    const qz = zh[1].trim();
+    return qz.length >= 2 ? qz : null;
+  }
   const m =
-    /^(?:add|put|queue|append)\s+(.+?)\s+(?:to|in|into|on)\s+(?:the\s+)?(?:queue|playlist|up\s*next)$/i.exec(t) ||
-    /^(?:add|put|queue)\s+(.+?)\s+to\s+play\s+next$/i.exec(t) ||
-    /^(?:play|add|put|queue)\s+(.+?)\s+(?:next|after\s+this(?:\s+(?:song|track|one))?)$/i.exec(t) ||
+    /^(?:add|put|queue|append)\s+(.+?)\s+(?:to|in|into|on|onto)\s+(?:the\s+)?(?:queue|playlist|up\s*next)$/i.exec(t) ||
+    /^(?:add|put|queue)\s+(.+?)\s+(?:to\s+play\s+next|next|after\s+this(?:\s+(?:song|track|one))?)$/i.exec(t) ||
+    /^(?:play|add|put|queue)\s+(.+?)\s+(?:next|after\s+this(?:\s+(?:song|track|one))?|after\s+the\s+current(?:\s+(?:song|track|one))?)$/i.exec(t) ||
     /^queue\s+(?:up\s+)?(.+)$/i.exec(t);
   if (!m) return null;
   const q = m[1]
@@ -268,6 +278,32 @@ export function parseQueuePhrase(raw: string): string | null {
   if (q.length < 2) return null;
   if (/^(?:it|this|that|the next song|next song|next track|the next track|next)$/i.test(q)) return null;
   return q;
+}
+
+/* "change the song to X" / "play X instead" / "换一首 X" -> replacement track.
+   Bare "next/skip/change the song" returns null so transport still handles it. */
+export function parseChangeSongPhrase(raw: string): string | null {
+  const t = String(raw ?? "")
+    .trim()
+    .replace(/^(?:please|hey\s+rooki|rooki|can\s+you|could\s+you|would\s+you)[,\s]+/i, "")
+    .replace(/[.!?。！？]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!t) return null;
+  if (/[\u4e00-\u9fa5]/.test(t)) {
+    if (/^(?:换一首|换首歌|换歌|切歌|下一首|下一曲)(?:歌|歌曲)?$/.test(t)) return null;
+    const zh = /^(?:换|切换|改)(?:成|到|为|一首|首歌|首)\s*(.+)$/.exec(t);
+    if (!zh) return null;
+    const qz = zh[1].trim();
+    if (qz.length < 2 || /^(?:歌|歌曲|一首歌|首歌)$/.test(qz)) return null;
+    return qz;
+  }
+  const m =
+    /^(?:change|switch|replace)\s+(?:the\s+|this\s+|a\s+)?(?:song|track|music|video|one)\s+(?:to|with|for)\s+(.+)$/i.exec(t) ||
+    /^(?:play|put\s+on)\s+(.+?)\s+instead(?:\s+of\s+(?:this|that|the\s+current)(?:\s+(?:song|track|one))?)?$/i.exec(t);
+  if (!m) return null;
+  const q = m[1].trim();
+  return q.length >= 2 ? q : null;
 }
 
 export function needsResearchReply(lang: Lang): string {

@@ -21,14 +21,14 @@
   }
   #app { position: relative; width: 100vw; height: 100vh; }
 
-  /* ---------------- minimized card (app theme) ---------------- */
+  /* ---------------- minimized card: slim top strip + expandable history ---------------- */
   .minicard {
     --st: 139, 92, 246;
     display: flex;
     position: absolute;
-    inset: 8px;
+    inset: 6px;
     flex-direction: column;
-    border-radius: 22px;
+    border-radius: 16px;
     background:
       radial-gradient(120% 90% at 50% 112%, rgba(76, 29, 149, 0.42), transparent 62%),
       radial-gradient(90% 60% at 8% -8%, rgba(139, 92, 246, 0.16), transparent 60%),
@@ -56,78 +56,155 @@
     pointer-events: none;
   }
 
-  .mini-top {
+  .mini-strip {
     position: relative;
     z-index: 1;
-    width: 100%;
+    flex: none;
+    height: 70px;
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    padding: 11px 14px 0;
+    gap: 10px;
+    padding: 0 12px;
   }
   .mini-brand {
+    flex: none;
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
     font-family: var(--font-label);
-    font-size: 10px;
+    font-size: 9px;
     font-weight: 600;
     letter-spacing: 0.32em;
     color: var(--ink);
   }
   .mini-logo {
-    width: 20px;
-    height: 20px;
-    border-radius: 6px;
+    width: 18px;
+    height: 18px;
+    border-radius: 5px;
     object-fit: cover;
     box-shadow: 0 0 12px rgba(139, 92, 246, 0.45);
     pointer-events: none;
   }
-  .mini-expand {
-    -webkit-app-region: no-drag;
-    height: 26px;
-    padding: 0 10px 0 8px;
-    border-radius: 13px;
+  .mini-state {
+    flex: 1;
+    min-width: 0;
+    font-family: var(--font-label);
+    font-size: 9px;
+    font-weight: 600;
+    letter-spacing: 0.26em;
+    color: rgb(var(--st));
+    text-shadow: 0 0 14px rgba(var(--st), 0.5);
+    transition: color 0.25s ease;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .mini-actions {
+    flex: none;
     display: flex;
     align-items: center;
-    gap: 5px;
-    font-family: inherit;
-    font-size: 10px;
-    font-weight: 600;
-    letter-spacing: 0.04em;
-    color: rgba(236, 231, 255, 0.9);
-    background: rgba(139, 92, 246, 0.14);
-    border: 1px solid rgba(167, 139, 250, 0.34);
+    gap: 6px;
+    -webkit-app-region: no-drag;
+  }
+  .mini-icon-btn {
+    width: 30px;
+    height: 30px;
+    border-radius: 10px;
+    display: grid;
+    place-items: center;
+    color: rgba(236, 231, 255, 0.85);
+    background: rgba(139, 92, 246, 0.13);
+    border: 1px solid rgba(167, 139, 250, 0.3);
     cursor: pointer;
     transition: background 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
   }
-  .mini-expand:hover {
+  .mini-icon-btn:hover {
     background: rgba(139, 92, 246, 0.26);
     box-shadow: 0 0 0 1px rgba(167, 139, 250, 0.35), 0 6px 16px -8px rgba(139, 92, 246, 0.8);
     transform: translateY(-1px);
   }
-  .mini-expand:active { transform: scale(0.96); }
+  .mini-icon-btn:active { transform: scale(0.95); }
+  .mini-drop svg { transition: transform 0.2s ease; }
+  .minicard.open .mini-drop svg { transform: rotate(180deg); }
 
-  .mini-body {
+  /* mic + live audio wave rings */
+  .mini-mic-wrap {
+    position: relative;
+    flex: none;
+    width: 34px;
+    height: 34px;
+    display: grid;
+    place-items: center;
+  }
+  .mic-wave {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 58px;
+    height: 58px;
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+  }
+  .mini-mic {
     position: relative;
     z-index: 1;
-    width: 100%;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    color: var(--ink);
+    background: radial-gradient(circle at 50% 50%, rgba(var(--st), 0.2), rgba(var(--st), 0.06));
+    border: 1px solid rgba(var(--st), 0.62);
+    box-shadow:
+      0 0 0 3px rgba(var(--st), 0.08),
+      0 0 22px -4px rgba(var(--st), 0.7);
+    cursor: pointer;
+    transition: transform 0.18s ease, box-shadow 0.25s ease;
+  }
+  .mini-mic:hover { transform: scale(1.06); }
+  .mini-mic:active { transform: scale(0.95); }
+  .minicard[data-state="listening"] .mini-mic,
+  .minicard[data-state="thinking"] .mini-mic,
+  .minicard[data-state="researching"] .mini-mic,
+  .minicard[data-state="speaking"] .mini-mic {
+    animation: micBreathe 1.8s ease-in-out infinite;
+  }
+  @keyframes micBreathe {
+    50% { box-shadow: 0 0 0 5px rgba(var(--st), 0.12), 0 0 30px rgba(var(--st), 0.85); }
+  }
+
+  /* dropdown history panel */
+  .mini-panel {
+    position: relative;
+    z-index: 1;
     flex: 1;
     min-height: 0;
+    margin: 0 10px;
     display: flex;
     flex-direction: column;
-    padding: 9px 12px 0;
-    overflow: hidden;
+    border-top: 1px solid transparent;
+    opacity: 0;
+    transform: translateY(-6px);
+    transition: opacity 0.16s ease, transform 0.2s ease, border-color 0.2s ease;
+    pointer-events: none;
+  }
+  .minicard.open .mini-panel {
+    opacity: 1;
+    transform: none;
+    border-top-color: rgba(167, 139, 250, 0.16);
+    pointer-events: auto;
   }
   .mini-chat {
     flex: 1;
     min-height: 0;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 4px;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding-right: 3px;
+    padding: 8px 3px 10px 0;
     -webkit-app-region: no-drag;
     pointer-events: auto;
     user-select: text;
@@ -145,7 +222,7 @@
     gap: 6px;
     width: 100%;
     padding: 5px 7px;
-    border-radius: 9px;
+    border-radius: 7px;
     font-size: 11px;
     line-height: 1.42;
     word-break: break-word;
@@ -189,132 +266,52 @@
     align-items: center;
     justify-content: center;
     flex: 1;
+    text-align: center;
     color: rgba(196, 181, 253, 0.55);
     font-style: italic;
     background: transparent;
     border: none;
     padding: 0;
   }
-  @keyframes caretBlink { 50% { opacity: 0; } }
-
-  .mini-foot {
-    position: relative;
-    z-index: 1;
-    width: 100%;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 2px 14px 13px;
-  }
-  .mini-status {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    min-width: 0;
-  }
-  .mini-state {
-    font-family: var(--font-label);
-    font-size: 10px;
-    font-weight: 600;
-    letter-spacing: 0.3em;
-    color: rgb(var(--st));
-    text-shadow: 0 0 14px rgba(var(--st), 0.5);
-    transition: color 0.25s ease;
-    white-space: nowrap;
-  }
-  .mini-hint {
-    font-family: var(--font-label);
-    font-size: 8px;
-    letter-spacing: 0.2em;
-    text-transform: uppercase;
-    color: rgba(236, 231, 255, 0.24);
-  }
-
-  /* mic + live audio wave rings */
-  .mini-mic-wrap {
-    position: relative;
-    flex: none;
-    width: 42px;
-    height: 42px;
-    display: grid;
-    place-items: center;
-    -webkit-app-region: no-drag;
-  }
-  .mic-wave {
-    position: absolute;
-    left: 50%;
-    top: 50%;
-    width: 78px;
-    height: 78px;
-    transform: translate(-50%, -50%);
-    pointer-events: none;
-  }
-  .mini-mic {
-    position: relative;
-    z-index: 1;
-    width: 40px;
-    height: 40px;
-    border-radius: 50%;
-    display: grid;
-    place-items: center;
-    color: var(--ink);
-    background: radial-gradient(circle at 50% 50%, rgba(var(--st), 0.2), rgba(var(--st), 0.06));
-    border: 1px solid rgba(var(--st), 0.62);
-    box-shadow:
-      0 0 0 3px rgba(var(--st), 0.08),
-      0 0 22px -4px rgba(var(--st), 0.7);
-    cursor: pointer;
-    transition: transform 0.18s ease, box-shadow 0.25s ease;
-  }
-  .mini-mic:hover { transform: scale(1.06); }
-  .mini-mic:active { transform: scale(0.95); }
-  .minicard[data-state="listening"] .mini-mic,
-  .minicard[data-state="thinking"] .mini-mic,
-  .minicard[data-state="researching"] .mini-mic,
-  .minicard[data-state="speaking"] .mini-mic {
-    animation: micBreathe 1.8s ease-in-out infinite;
-  }
-  @keyframes micBreathe {
-    50% { box-shadow: 0 0 0 5px rgba(var(--st), 0.12), 0 0 30px rgba(var(--st), 0.85); }
-  }
 
   @media (prefers-reduced-motion: reduce) {
-    .mini-mic, .mini-text.typing::after { transition: none !important; animation: none !important; }
+    .mini-mic, .mini-drop svg, .mini-panel, .mini-icon-btn { transition: none !important; animation: none !important; }
   }
 </style>
 </head>
 <body>
   <div id="app">
     <div class="minicard" id="minicard" data-state="idle">
-      <div class="mini-top">
+      <div class="mini-strip">
         <span class="mini-brand">
           <img class="mini-logo" src="../public/favicon.png" alt="ROOKI" draggable="false" />
           ROOKI
         </span>
-        <button class="mini-expand" id="miniExpand" title="Maximize ROOKI" aria-label="maximize ROOKI">
-          <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
-            <path d="M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5 9 7M2.5 13.5 7 9" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
-          </svg>
-          <span>Maximize</span>
-        </button>
-      </div>
-      <div class="mini-body">
-        <div class="mini-chat" id="miniChat" role="log" aria-live="polite"></div>
-      </div>
-      <div class="mini-foot">
-        <div class="mini-status">
-          <span class="mini-state" id="miniState" role="status" aria-live="polite">READY</span>
-          <span class="mini-hint">drag to move</span>
-        </div>
-        <div class="mini-mic-wrap">
-          <canvas class="mic-wave" id="micWave" width="156" height="156" aria-hidden="true"></canvas>
-          <button class="mini-mic" id="miniMic" title="Restore ROOKI" aria-label="restore ROOKI">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
-              <rect x="9" y="2.5" width="6" height="11" rx="3" stroke="currentColor" stroke-width="1.8"/>
-              <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+        <span class="mini-state" id="miniState" role="status" aria-live="polite">READY</span>
+        <div class="mini-actions">
+          <button class="mini-icon-btn mini-drop" id="miniHistory" title="Conversation history" aria-label="toggle conversation history" aria-expanded="false">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+              <path d="M3.5 6 8 10.5 12.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
+          <div class="mini-mic-wrap">
+            <canvas class="mic-wave" id="micWave" width="156" height="156" aria-hidden="true"></canvas>
+            <button class="mini-mic" id="miniMic" title="Restore ROOKI" aria-label="restore ROOKI">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none">
+                <rect x="9" y="2.5" width="6" height="11" rx="3" stroke="currentColor" stroke-width="1.8"/>
+                <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+              </svg>
+            </button>
+          </div>
+          <button class="mini-icon-btn" id="miniExpand" title="Maximize ROOKI" aria-label="maximize ROOKI">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+              <path d="M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5 9 7M2.5 13.5 7 9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
           </button>
         </div>
+      </div>
+      <div class="mini-panel" id="miniPanel">
+        <div class="mini-chat" id="miniChat" role="log" aria-live="polite"></div>
       </div>
     </div>
   </div>
@@ -487,6 +484,25 @@
       setState((opts && opts.state) || "speaking");
     }
 
+    /* dropdown: expand the small panel with conversation history */
+    const dropBtn = $("#miniHistory");
+    function applyExpanded(open, resize) {
+      card.classList.toggle("open", !!open);
+      dropBtn.setAttribute("aria-expanded", String(!!open));
+      if (open) {
+        renderHistory();
+        requestAnimationFrame(() => { miniChat.scrollTop = miniChat.scrollHeight; });
+      }
+      if (resize && window.rookiFloat.expand) window.rookiFloat.expand(!!open);
+    }
+    dropBtn.addEventListener("click", () => {
+      const open = !card.classList.contains("open");
+      applyExpanded(open, true);
+    });
+    if (window.rookiFloat.onExpand) {
+      window.rookiFloat.onExpand((open) => applyExpanded(!!open, false));
+    }
+
     window.rookiFloat.onConv(showConv);
     if (window.rookiFloat.onHistory) {
       window.rookiFloat.onHistory((list) => {
@@ -511,7 +527,10 @@
     renderHistory();
     $("#miniMic").addEventListener("click", () => window.rookiFloat.restore());
     $("#miniExpand").addEventListener("click", () => window.rookiFloat.maximize());
-    card.addEventListener("dblclick", () => window.rookiFloat.maximize());
+    card.addEventListener("dblclick", (e) => {
+      if (e.target.closest(".mini-actions") || e.target.closest(".mini-panel")) return;
+      window.rookiFloat.maximize();
+    });
     card.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       window.rookiFloat.menu();

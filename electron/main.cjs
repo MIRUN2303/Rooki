@@ -311,7 +311,8 @@ function createTray() {
 // Same brain, extra presentation: status tags + live text. Position persists.
 // ---------------------------------------------------------------------------
 const FLOATER_SIZES = {
-  minimized: { w: 312, h: 300 },
+  minimized: { w: 360, h: 82 },
+  expandedH: 360,
 };
 let floaterWin = null;
 let floaterMode = "minimized";
@@ -388,18 +389,21 @@ function stopCardWatch() {
 function floaterSettingsPath() {
   return path.join(app.getPath("userData"), "floater.json");
 }
+const FLOATER_SETTINGS_VERSION = 2;
 function defaultFloaterSettings() {
-  return { pos: null };
+  return { v: FLOATER_SETTINGS_VERSION, pos: null };
 }
 function loadFloaterSettings() {
   try {
-    return { ...defaultFloaterSettings(), ...JSON.parse(fs.readFileSync(floaterSettingsPath(), "utf8")) };
+    const s = { ...defaultFloaterSettings(), ...JSON.parse(fs.readFileSync(floaterSettingsPath(), "utf8")) };
+    /* v1 files only had the old bottom-right default; start the strip top-center once */
+    return s.v === FLOATER_SETTINGS_VERSION ? s : defaultFloaterSettings();
   } catch {
     return defaultFloaterSettings();
   }
 }
 function saveFloaterSettings(patch) {
-  const s = { ...loadFloaterSettings(), ...patch };
+  const s = { ...loadFloaterSettings(), ...patch, v: FLOATER_SETTINGS_VERSION };
   try {
     fs.writeFileSync(floaterSettingsPath(), JSON.stringify(s, null, 2));
   } catch {}
@@ -408,7 +412,7 @@ function saveFloaterSettings(patch) {
 function clampPos(pos, w, h) {
   if (!pos || typeof pos.x !== "number" || typeof pos.y !== "number") {
     const wa = screen.getPrimaryDisplay().workArea;
-    return { x: wa.x + wa.width - w - 16, y: wa.y + wa.height - h - 16 };
+    return { x: wa.x + Math.round((wa.width - w) / 2), y: wa.y + 12 };
   }
   const d = screen.getDisplayNearestPoint({ x: Math.round(pos.x), y: Math.round(pos.y) });
   const wa = d.workArea;
@@ -418,14 +422,46 @@ function clampPos(pos, w, h) {
   };
 }
 
+/* dropdown panel: animate the window height, keeping the strip's top-left fixed */
+let floaterHeightTimer = null;
+let floaterExpanded = false;
+function setFloaterExpanded(open) {
+  floaterExpanded = !!open;
+  if (!floaterWin || floaterWin.isDestroyed()) return;
+  const b = floaterWin.getBounds();
+  const targetH = floaterExpanded ? FLOATER_SIZES.expandedH : FLOATER_SIZES.minimized.h;
+  const pos = clampPos({ x: b.x, y: b.y }, b.width, targetH);
+  clearInterval(floaterHeightTimer);
+  const from = b.height;
+  if (from === targetH) return;
+  const start = Date.now();
+  const dur = 180;
+  floaterHeightTimer = setInterval(() => {
+    if (!floaterWin || floaterWin.isDestroyed()) {
+      clearInterval(floaterHeightTimer);
+      return;
+    }
+    const t = Math.min(1, (Date.now() - start) / dur);
+    const e = 1 - Math.pow(1 - t, 3);
+    const h = Math.round(from + (targetH - from) * e);
+    floaterWin.setBounds({ x: pos.x, y: pos.y, width: b.width, height: h });
+    if (t >= 1) clearInterval(floaterHeightTimer);
+  }, 16);
+}
+
 function createFloater() {
   floaterMode = "minimized";
   const dim = FLOATER_SIZES.minimized;
   if (floaterWin && !floaterWin.isDestroyed()) {
+    clearInterval(floaterHeightTimer);
+    floaterExpanded = false;
     const b = floaterWin.getBounds();
     const pos = clampPos({ x: b.x, y: b.y }, dim.w, dim.h);
     floaterWin.setBounds({ x: pos.x, y: pos.y, width: dim.w, height: dim.h });
-    if (!floaterWin.webContents.isLoading()) floaterWin.webContents.send("rooki:mode", floaterMode);
+    if (!floaterWin.webContents.isLoading()) {
+      floaterWin.webContents.send("rooki:mode", floaterMode);
+      floaterWin.webContents.send("rooki:expand", false);
+    }
     return floaterWin;
   }
   const s = loadFloaterSettings();
@@ -472,6 +508,7 @@ function createFloater() {
   floaterWin.webContents.on("did-finish-load", () => {
     floaterWin.webContents.send("rooki:mode", floaterMode);
     floaterWin.webContents.send("rooki:history", cardHistory);
+    floaterWin.webContents.send("rooki:expand", false);
   });
   /* persist position (debounced) */
   let posTimer = null;
@@ -643,6 +680,7 @@ ipcMain.on("rooki:audio", (event, level) => {
 ipcMain.on("rooki:floating:restore", () => setMode("full"));
 ipcMain.on("rooki:floating:maximize", () => maximizeMain());
 ipcMain.on("rooki:floating:menu", () => openFloaterMenu());
+ipcMain.on("rooki:floating:expand", (_e, open) => setFloaterExpanded(!!open));
 
 // ---------------------------------------------------------------------------
 // IPC handlers - Web Speech API (no Kokoro)

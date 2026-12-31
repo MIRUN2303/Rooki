@@ -590,6 +590,38 @@ assert(
 );
 assert(resumed.asked === null, "question cleared after the user answered");
 
+/* long tasks keep going past the old 12-step cutoff, still capped when it truly can't finish */
+let longSteps = 0;
+const longOut = await gl.runGoal(
+  { goal: "long task", kind: "computer" as const, history: [], pending: null, cancelled: false },
+  {
+    observe: async () => ({ activeWindow: "App", text: "still working", elements: [] }),
+    act: async () => {
+      longSteps++;
+      return { ok: true, summary: "acted" };
+    },
+    decide: async () =>
+      longSteps < 15
+        ? { type: "act" as const, action: { tool: "cursor.move", args: { x: longSteps, y: 1 } } }
+        : { type: "done" as const, summary: "finished", evidence: "still working" },
+  }
+);
+assert(longOut.status === "done" && longSteps === 15, "long task continues past 12 steps");
+let cappedSteps = 0;
+const cappedOut = await gl.runGoal(
+  { goal: "stuck task", kind: "computer" as const, history: [], pending: null, cancelled: false },
+  {
+    maxSteps: 3,
+    observe: async () => ({ activeWindow: "App", text: "stuck", elements: [] }),
+    act: async () => {
+      cappedSteps++;
+      return { ok: true };
+    },
+    decide: async () => ({ type: "act" as const, action: { tool: "cursor.move", args: { x: 1, y: 1 } } }),
+  }
+);
+assert(cappedOut.status === "stopped" && cappedSteps === 3, "step cap still stops a looping task");
+
 assert(gl.isContinuationText("continue"), "continue is a continuation");
 assert(gl.isContinuationText("now click the first result"), "next-step phrasing is a continuation");
 assert(!gl.isContinuationText("open chrome and go to example.com"), "fresh compound command is not a continuation");
@@ -751,6 +783,18 @@ assert(q3 === "shape of you", `queue up extracts track (${q3})`);
 assert(eng.parseQueuePhrase("add the next song to the queue") === null, "bare next song leaves resolution to the AI");
 assert(eng.parseQueuePhrase("show the map") === null, "plain task is not a queue command");
 assert(!!tl.toolByName("music.queue"), "music.queue tool is registered");
+const q4 = eng.parseQueuePhrase("play kesariya after this song");
+assert(q4 === "kesariya", `queue after this extracts track (${q4})`);
+const q5 = eng.parseQueuePhrase("把 kesariya 加入队列");
+assert(q5 === "kesariya", `Chinese queue phrase extracts track (${q5})`);
+assert(eng.parseQueuePhrase("next song by arijit") === null, "ambiguous next song by X stays with the AI");
+const c1 = eng.parseChangeSongPhrase("change the song to shape of you");
+assert(c1 === "shape of you", `change song extracts replacement track (${c1})`);
+const c2 = eng.parseChangeSongPhrase("play yellow instead");
+assert(c2 === "yellow", `play X instead extracts track (${c2})`);
+const c3 = eng.parseChangeSongPhrase("换一首 yellow");
+assert(c3 === "yellow", `Chinese change song extracts track (${c3})`);
+assert(eng.parseChangeSongPhrase("next") === null && eng.parseChangeSongPhrase("next song by arijit") === null, "bare transport is not a change-song command");
 
 /* ---- AI-adjustable layout: per-panel size variants + arrangement ---- */
 assert(ui.normalizeUiSize("wide") === "wide" && ui.normalizeUiSize("maximized") === "full" && ui.normalizeUiSize("slim") === "compact", "size aliases normalize");
