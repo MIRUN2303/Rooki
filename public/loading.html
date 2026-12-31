@@ -141,8 +141,16 @@ body{
 .footer .live{display:flex;align-items:center;gap:7px;color:#958aa4}
 .footer .live:before{content:"";width:4px;height:4px;border-radius:50%;background:var(--violet)}
 
-.shell.complete .cards{opacity:0;transform:translateY(12px) scale(.96);filter:blur(6px);pointer-events:none}
-.shell.complete .hero-logo{transform:scale(1.07)}
+.overall{margin:16px 3px 0;transition:opacity .4s ease,transform .4s ease}
+.overall-top{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:7px;color:#8f869d;font-size:9px;letter-spacing:.14em;font-weight:650}
+.overall-top strong{color:#dfc8ff;font-size:11px;letter-spacing:.04em;font-variant-numeric:tabular-nums}
+.overall-track{height:6px;border-radius:999px;overflow:hidden;background:rgba(255,255,255,.055);border:1px solid rgba(207,179,255,.1)}
+.overall-fill{height:100%;width:0%;border-radius:999px;background:linear-gradient(90deg,#792ee8,#c9a6ff);box-shadow:0 0 14px rgba(166,107,255,.45)}
+
+.shell.complete .cards,.shell.complete .overall{opacity:0;transform:translateY(12px) scale(.96);filter:blur(6px);pointer-events:none}
+/* intro exits by zooming the logo out from the centre into the interface */
+.shell.complete .hero-logo{transform:scale(7.5);opacity:0;transition:transform .68s cubic-bezier(.2,.8,.2,1),opacity .58s ease-in}
+.shell.complete .hero-halo{opacity:0;transition:opacity .45s ease}
 .shell.complete .hero-sub{opacity:0}
 .shell.complete .header,.shell.complete .footer{opacity:0;pointer-events:none}
 
@@ -257,6 +265,11 @@ body{
     </article>
   </section>
 
+  <section class="overall" aria-label="Overall boot progress">
+    <div class="overall-top"><span>OVERALL</span><strong id="overall-pct">0%</strong></div>
+    <div class="overall-track"><div class="overall-fill" id="overall-fill"></div></div>
+  </section>
+
   <footer class="footer">
     <span class="live">ROOKI · LOCAL</span>
     <span>UI · STT · VOICE</span>
@@ -272,7 +285,7 @@ body{
 
   const MIN_DISPLAY_MS = 3200;   /* full glyph intro runs 2.85s */
   const WATCHDOG_MS = 15000;     /* STT continues warming in background after this */
-  const LEAVE_MS = 560;
+  const LEAVE_MS = 720;          /* logo zoom-out into the interface */
 
   const STT_STAGE_FRACTION = {
     starting: 0,
@@ -297,6 +310,8 @@ body{
   const shell = document.getElementById("shell");
   const heroSub = document.getElementById("hero-sub");
   const bootState = document.getElementById("boot-state");
+  const overallFill = document.getElementById("overall-fill");
+  const overallPct = document.getElementById("overall-pct");
 
   const cards = {};
   document.querySelectorAll(".card").forEach((el) => {
@@ -393,12 +408,28 @@ body{
     if (!visuallyDone) return;
     leaving = true;
     updateHero();
+    overallPct.textContent = "100%";
+    overallFill.style.width = "100%";
     shell.classList.add("complete");
     setTimeout(() => location.replace(APP_URL), LEAVE_MS);
   }
 
+  function renderOverall() {
+    if (leaving) {
+      overallPct.textContent = "100%";
+      overallFill.style.width = "100%";
+      return;
+    }
+    const list = Object.values(cards);
+    /* overall = average of the three real checks */
+    const avg = list.reduce((sum, c) => sum + c.shown, 0) / list.length;
+    overallPct.textContent = `${Math.round(avg)}%`;
+    overallFill.style.width = `${avg.toFixed(1)}%`;
+  }
+
   function frame() {
     Object.values(cards).forEach(renderCard);
+    renderOverall();
     maybeLeave();
     requestAnimationFrame(frame);
   }
