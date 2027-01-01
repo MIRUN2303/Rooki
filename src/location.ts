@@ -340,6 +340,35 @@ export async function getCurrentLocation(): Promise<LocationContext | null> {
   return null;
 }
 
+/* Live location for the spoken boot brief: device fix first, then coarse
+   network estimate, then whatever saved/contextual location exists. */
+export async function getLiveLocation(): Promise<LocationContext | null> {
+  const device = await Promise.race([
+    resolveDeviceLocation(),
+    new Promise<null>((res) => setTimeout(() => res(null), 5000)),
+  ]);
+  if (device) return device;
+  const approx = await getApproxLocation();
+  if (approx) {
+    const rev = await photonReverse(approx.latitude, approx.longitude).catch(() => null);
+    const city = rev?.city || approx.city || "";
+    const region = rev?.region || "";
+    const country = rev?.country || approx.country || "";
+    return {
+      name: [city, region, country].filter(Boolean).join(", ") || rev?.name || "Your location",
+      city,
+      region,
+      country,
+      latitude: approx.latitude,
+      longitude: approx.longitude,
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      source: "device",
+      updatedAt: Date.now(),
+    };
+  }
+  return getCurrentLocation();
+}
+
 export async function setLocation(loc: Omit<LocationContext, "updatedAt">): Promise<LocationContext> {
   const full: LocationContext = { ...loc, updatedAt: Date.now() };
   saveLocation(full);

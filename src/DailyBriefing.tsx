@@ -47,12 +47,68 @@ export function markBriefingShown(): void {
   localStorage.setItem(BRIEFING_DATE_KEY, getLocalDateString());
 }
 
-export function getTimeGreeting(): { text: string; period: string } {
-  const h = new Date().getHours();
-  if (h >= 5 && h < 12) return { text: "Good morning", period: "MORNING" };
-  if (h >= 12 && h < 17) return { text: "Good afternoon", period: "AFTERNOON" };
-  if (h >= 17 && h < 21) return { text: "Good evening", period: "EVENING" };
-  return { text: "Working late", period: "NIGHT" };
+export function getTimeGreeting(hour = new Date().getHours()): { text: string; period: string } {
+  if (hour >= 5 && hour < 12) return { text: "Good morning", period: "MORNING" };
+  if (hour >= 12 && hour < 17) return { text: "Good afternoon", period: "AFTERNOON" };
+  if (hour >= 17 && hour < 21) return { text: "Good evening", period: "EVENING" };
+  return { text: "Hey", period: "NIGHT" };
+}
+
+export interface BootAnnouncementInput {
+  now: Date;
+  master: string;
+  lang?: "en" | "zh";
+  checks: { ui: boolean; stt: boolean; tts: boolean };
+  location?: string | null;
+  weather?: WeatherData | null;
+}
+
+/* Spoken line played when the app screen takes over from the boot loader:
+   time-of-day greeting with the master's name, the three loaded modules,
+   live location, weather and the time. */
+export function buildBootAnnouncement(input: BootAnnouncementInput): string {
+  const { now, master, checks, location, weather } = input;
+  const zh = input.lang === "zh";
+  const h = now.getHours();
+  const enGreeting =
+    h >= 5 && h < 12 ? "Good morning" : h >= 12 && h < 17 ? "Good afternoon" : h >= 17 && h < 21 ? "Good evening" : "Hey";
+  const zhGreeting =
+    h >= 5 && h < 12 ? "早上好" : h >= 12 && h < 17 ? "下午好" : h >= 17 && h < 21 ? "晚上好" : "嘿";
+  const parts: string[] = [
+    zh ? `${zhGreeting}，${master}。` : `${h >= 5 && h < 21 ? `${enGreeting}, ${master}` : `Hey ${master}`}.`,
+  ];
+
+  const modules: Array<[string, boolean]> = zh
+    ? [["界面核心", checks.ui], ["语音识别", checks.stt], ["语音输出", checks.tts]]
+    : [["UI core", checks.ui], ["STT", checks.stt], ["voice out", checks.tts]];
+  if (zh) {
+    parts.push(`系统状态：${modules.map(([n, ok]) => `${n}${ok ? "已启动" : "未就绪"}`).join("，")}。`);
+  } else if (checks.ui && checks.stt && checks.tts) {
+    parts.push("System status: all loaded modules are active — UI core, STT, and voice out.");
+  } else {
+    parts.push(`System status: ${modules.map(([n, ok]) => `${n} ${ok ? "active" : "not ready"}`).join(", ")}.`);
+  }
+
+  parts.push(
+    location
+      ? zh ? `当前位置：${location}。` : `Current location: ${location}.`
+      : zh ? "当前无法获取定位。" : "Current location is unavailable right now."
+  );
+
+  if (weather) {
+    const rain = weather.rain > 0 ? (zh ? `，降雨概率 ${weather.rain}%` : `, ${weather.rain} percent chance of rain`) : "";
+    parts.push(
+      zh
+        ? `天气：${weather.location} ${weather.temp} 度，${weather.condition}，最高 ${weather.high} 度，最低 ${weather.low} 度${rain}。`
+        : `Weather in ${weather.location}: ${weather.temp} degrees, ${weather.condition}, high ${weather.high}, low ${weather.low}${rain}.`
+    );
+  } else {
+    parts.push(zh ? "天气暂时无法获取。" : "Weather is unavailable right now.");
+  }
+
+  const time = now.toLocaleTimeString(zh ? "zh-CN" : "en-US", { hour: "numeric", minute: "2-digit" });
+  parts.push(zh ? `现在时间是 ${time}。` : `The time is ${time}.`);
+  return parts.join(" ");
 }
 
 interface DailyBriefingProps {

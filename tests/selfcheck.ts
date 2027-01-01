@@ -39,6 +39,7 @@ const apps = await import("../src/apps");
 const fileCmd = await import("../src/files");
 const gl = await import("../src/goal");
 const vc = await import("../src/voice");
+const db = await import("../src/DailyBriefing");
 
 /* ---- location: "Locate Sri Shakti Theatre, Tirupur" must resolve to
    Sri Sakthi Cinemas (Tiruppur), not the similarly-named temple in Mettupalayam.
@@ -890,5 +891,30 @@ ui.saveLayoutSizes({ calendar: "wide", map: "compact", bogus: "full" as never })
 const loadedLayout = ui.loadLayoutSizes();
 assert(loadedLayout.calendar === "wide" && loadedLayout.map === "compact" && !("bogus" in loadedLayout), "layout sizes persist per tab and drop junk");
 ui.saveLayoutSizes({});
+
+/* ---- spoken boot announcement ---- */
+const morningBrief = db.buildBootAnnouncement({
+  now: new Date(2027, 0, 1, 8, 5),
+  master: "mirun",
+  checks: { ui: true, stt: true, tts: true },
+  location: "Chennai, Tamil Nadu, India",
+  weather: { temp: 28, condition: "Sunny", rain: 10, location: "Chennai", high: 30, low: 24 },
+});
+assert(morningBrief.startsWith("Good morning, mirun."), "morning greeting addresses master");
+assert(
+  morningBrief.includes("UI core") && morningBrief.includes("STT") && morningBrief.includes("voice out") && morningBrief.includes("active"),
+  "boot brief reports all three loaded modules active"
+);
+assert(morningBrief.includes("Chennai, Tamil Nadu, India"), "boot brief includes live location");
+assert(morningBrief.includes("28 degrees") && morningBrief.includes("Sunny") && morningBrief.includes("10 percent"), "boot brief includes weather");
+assert(/8:05\s?AM/.test(morningBrief), "boot brief includes the time");
+const nightBrief = db.buildBootAnnouncement({
+  now: new Date(2027, 0, 1, 23, 30),
+  master: "mirun",
+  checks: { ui: true, stt: false, tts: true },
+});
+assert(nightBrief.startsWith("Hey mirun.") && !/good night/i.test(nightBrief), "night greeting is hey master, never good night");
+assert(nightBrief.includes("STT not ready"), "boot brief reports a module that did not come up");
+assert(db.getTimeGreeting(23).text === "Hey" && db.getTimeGreeting(9).text === "Good morning", "time greeting periods");
 
 console.log("selfcheck OK");

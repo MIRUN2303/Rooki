@@ -110,6 +110,7 @@ import SchedulerPanel, { SchedulerToasts } from "./SchedulerPanel";
 import { startScheduler, listTasks, getTask, onNotification, followTaskTick } from "./scheduler";
 import type { FollowWatch } from "./scheduler";
 import DailyBriefing, {
+  buildBootAnnouncement,
   getTimeGreeting,
   isFirstLoginToday,
   markBriefingShown,
@@ -119,6 +120,7 @@ import DailyBriefing, {
   type SystemStatusItem,
 } from "./DailyBriefing";
 import { getCurrentLocation, getWeather } from "./weather";
+import { formatLocation, getLiveLocation } from "./location";
 import MapPanel, { type MapSeed } from "./MapPanel";
 import { parseCursorPhrase } from "./cursor";
 import { parseAppPhrase } from "./apps";
@@ -528,6 +530,53 @@ export default function App() {
     };
 
     loadBriefing();
+  }, [booted]);
+
+  /* spoken boot announcement — greeting, loaded systems, live location, weather, time */
+  const bootSpokenRef = useRef(false);
+  useEffect(() => {
+    if (!booted || bootSpokenRef.current) return;
+    let cancelled = false;
+    const run = async () => {
+      const loc = await getLiveLocation();
+      const weather = await getWeather(loc || undefined).catch(() => null);
+      const sttLive = await fetch("http://127.0.0.1:8765/health", { signal: AbortSignal.timeout(1500) })
+        .then((r) => r.ok)
+        .catch(() => !sttErr);
+      if (cancelled || bootSpokenRef.current) return;
+      bootSpokenRef.current = true;
+      const lang = langRef.current;
+      const master = settings.masterName || "master";
+      const w = weather
+        ? {
+            temp: Math.round(weather.current.temperature),
+            condition: weather.current.condition,
+            rain: weather.forecast[0]?.rainChance || 0,
+            location: weather.location.city || weather.location.name,
+            high: Math.round(weather.forecast[0]?.high ?? weather.current.temperature),
+            low: Math.round(weather.forecast[0]?.low ?? weather.current.temperature),
+          }
+        : null;
+      const line = buildBootAnnouncement({
+        now: new Date(),
+        master,
+        lang,
+        checks: { ui: true, stt: sttLive, tts: "speechSynthesis" in window },
+        location: loc ? formatLocation(loc) : null,
+        weather: w,
+      });
+      pushMsg({ role: "ai", text: line, accent: STATE_COLORS.completed.accent });
+      floatConversation("", line, "completed");
+      if (speakOn && "speechSynthesis" in window) {
+        resetRecord();
+        speak(line, lang, undefined, () => resetRecord());
+      }
+    };
+    void run();
+    return () => {
+      cancelled = true;
+    };
+    /* eslint-disable-next-line react-hooks/exhaustive-deps */
   }, [booted]);
 
   /* memory maintenance — decay old memories on boot */
