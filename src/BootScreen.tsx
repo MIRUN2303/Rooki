@@ -137,7 +137,7 @@ function playBootVoice(): () => void {
   };
 }
 
-export default function BootScreen({ onComplete }: { onComplete: () => void }) {
+export default function BootScreen({ onComplete }: { onComplete: (checks: Check[]) => void }) {
   const [checks, setChecks] = useState<Check[]>(INITIAL_CHECKS);
   const [sttStage, setSttStage] = useState("starting");
   const [display, setDisplay] = useState(0);
@@ -271,7 +271,7 @@ export default function BootScreen({ onComplete }: { onComplete: () => void }) {
     if (failed.length > 0 && !confirmed) return;
     doneRef.current = true;
     const t1 = setTimeout(() => setLeaving(true), LEAVE_HOLD_MS);
-    const t2 = setTimeout(onComplete, LEAVE_HOLD_MS + LEAVE_MS);
+    const t2 = setTimeout(() => onComplete(checks), LEAVE_HOLD_MS + LEAVE_MS);
     return () => {
       clearTimeout(t1);
       clearTimeout(t2);

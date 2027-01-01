@@ -15,6 +15,7 @@ const { spawn } = require("child_process");
 const path = require("path");
 const fs = require("fs");
 const net = require("net");
+const { getNativeLocation } = require("./location-native.cjs");
 
 // Brand name for window, tray and taskbar.
 app.setName("ROOKI");
@@ -80,13 +81,40 @@ if (app.isReady()) {
 // ---------------------------------------------------------------------------
 // Let the renderer play audio (boot voice, speech) without a user gesture.
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
+
+/* Native OS location bridge. Chromium's own geolocation fails in Electron on
+   Windows ("Failed to query location from network service"), so the renderer
+   asks the main process for a WinRT Geolocator fix. Logs omit coordinates. */
+ipcMain.handle("rooki:location:get", async () => {
+  const res = await getNativeLocation();
+  if (res.ok) {
+    console.log(
+      `[LOCATION] native fix source=${res.positionSource || "unknown"} accuracy=${Math.round(res.accuracy || 0)}m elapsed=${res.elapsedMs}ms`
+    );
+  } else {
+    console.warn(
+      `[LOCATION] native provider failed error=${res.error || "unknown"} permission=${res.permission || "unknown"} elapsed=${res.elapsedMs}ms`
+    );
+  }
+  return res;
+});
+
 app.whenReady().then(() => {
-  /* map directions need geolocation; allow it for app windows (the map also
-     falls back to saved/coarse position when the OS has no fix) */
+  /* Allow geolocation (native bridge + browser fallback), media and the app's
+     other real permissions; everything else stays denied. */
   try {
     const ses = session.defaultSession;
-    ses.setPermissionCheckHandler(() => true);
-    ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(true));
+    const allowed = new Set([
+      "geolocation",
+      "geolocation-approximate",
+      "media",
+      "notifications",
+      "fullscreen",
+      "clipboard-read",
+      "clipboard-sanitized-write",
+    ]);
+    ses.setPermissionCheckHandler((_wc, permission) => allowed.has(permission));
+    ses.setPermissionRequestHandler((_wc, permission, callback) => callback(allowed.has(permission)));
   } catch {
     /* permission wiring is best-effort */
   }

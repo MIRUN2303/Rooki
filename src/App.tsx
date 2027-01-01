@@ -110,7 +110,6 @@ import SchedulerPanel, { SchedulerToasts } from "./SchedulerPanel";
 import { startScheduler, listTasks, getTask, onNotification, followTaskTick } from "./scheduler";
 import type { FollowWatch } from "./scheduler";
 import DailyBriefing, {
-  buildBootAnnouncement,
   getTimeGreeting,
   isFirstLoginToday,
   markBriefingShown,
@@ -119,8 +118,20 @@ import DailyBriefing, {
   type ScheduleSummary,
   type SystemStatusItem,
 } from "./DailyBriefing";
-import { getCurrentLocation, getWeather } from "./weather";
-import { formatLocation, getLiveLocation } from "./location";
+import {
+  buildBootAnnouncement,
+  parseBootReport,
+  BOOT_VARIANT_COUNT,
+  BOOT_VARIANT_KEY,
+  type BootModuleStatus,
+} from "./bootGreeting";
+import { getWeather } from "./weather";
+import {
+  formatLocation,
+  refreshLocation,
+  startLocationUpdates,
+  type LocationSnapshot,
+} from "./location";
 import MapPanel, { type MapSeed } from "./MapPanel";
 import { parseCursorPhrase } from "./cursor";
 import { parseAppPhrase } from "./apps";
@@ -182,9 +193,35 @@ async function paintDiagramViaAgent(payload: {
   return { ok: false, error: "agent bridge offline" };
 }
 
+/* Fallback module report when the app is opened with ?booted=1 directly
+   (no boot report from the loader): probe the same three real modules. */
+async function probeBootModules(): Promise<BootModuleStatus[]> {
+  let sttState = "degraded";
+  let stage = "";
+  try {
+    const r = await fetch("http://127.0.0.1:8765/health", { signal: AbortSignal.timeout(1200) });
+    if (r.ok) {
+      const j = await r.json().catch(() => ({}));
+      stage = String((j as { stage?: string })?.stage ?? "");
+      sttState = !stage || stage === "ready" ? "ok" : "degraded";
+    }
+  } catch {
+    /* STT service not reachable */
+  }
+  return [
+    { label: "Interface", state: "ok" },
+    { label: "STT — TinyASR", state: sttState },
+    { label: "Voice Out", state: "speechSynthesis" in window ? "ok" : "error" },
+  ];
+}
+
 export default function App() {
   /* the Electron splash already ran the real boot checks and hands off with ?booted=1 */
   const [booted, setBooted] = useState(() => new URLSearchParams(window.location.search).has("booted"));
+  const bootReportRef = useRef<BootModuleStatus[] | null>(
+    parseBootReport(new URLSearchParams(window.location.search).get("boot"))
+  );
+  const bootLocPromiseRef = useRef<Promise<LocationSnapshot> | null>(null);
 
   const LABELS: Record<VoiceState, Bi> = {
     idle: bi("Ready", "就绪"),
@@ -377,14 +414,17 @@ export default function App() {
   /* ---- daily briefing helpers ---- */
   async function fetchWeatherForBriefing(): Promise<WeatherData | null> {
     try {
-      const location = await getCurrentLocation();
-      const weather = await getWeather(location || undefined);
-      if (!weather) return null;
+      /* only a fresh device fix; never stale saved or approximate location */
+      const snap = await refreshLocation({ allowApprox: false });
+      const location = snap.location && !snap.location.approximate ? snap.location : null;
+      if (!location) return null;
+      const weather = await getWeather(location);
+      if (!weather || weather.stale) return null;
       return {
         temp: Math.round(weather.current.temperature),
         condition: weather.current.condition,
         rain: weather.forecast[0]?.rainChance || 0,
-        location: weather.location.city || weather.location.name,
+        location: formatLocation(location),
         high: Math.round(weather.forecast[0]?.high || weather.current.temperature),
         low: Math.round(weather.forecast[0]?.low || weather.current.temperature),
       };
@@ -532,44 +572,90 @@ export default function App() {
     loadBriefing();
   }, [booted]);
 
-  /* spoken boot announcement — greeting, loaded systems, live location, weather, time */
+  /* start locating immediately while the boot screen is still running; the
+     main app never waits for it, the greeting just uses whatever is ready */
+  useEffect(() => {
+    if (!bootLocPromiseRef.current) {
+      bootLocPromiseRef.current = refreshLocation({ allowApprox: false });
+    }
+  }, []);
+
+  /* background location refresh while the app is visible; cleaned up on exit */
+  useEffect(() => {
+    if (!booted) return;
+    return startLocationUpdates(5 * 60 * 1000);
+  }, [booted]);
+
+  /* spoken boot announcement - greeting, dynamic loaded modules, live location,
+     weather and local time. Waits briefly for prefetched location/weather and
+     falls back gracefully without inventing anything. */
   const bootSpokenRef = useRef(false);
   useEffect(() => {
     if (!booted || bootSpokenRef.current) return;
     let cancelled = false;
     const run = async () => {
-      const loc = await getLiveLocation();
-      const weather = await getWeather(loc || undefined).catch(() => null);
-      const sttLive = await fetch("http://127.0.0.1:8765/health", { signal: AbortSignal.timeout(1500) })
-        .then((r) => r.ok)
-        .catch(() => !sttErr);
+      const deadline = Date.now() + 3500;
+      const pendingLoc = bootLocPromiseRef.current ?? refreshLocation({ allowApprox: false });
+      const locSnap = await Promise.race([
+        pendingLoc,
+        new Promise<null>((res) => setTimeout(() => res(null), Math.max(0, deadline - Date.now()))),
+      ]);
+      const loc =
+        locSnap?.location && !locSnap.location.approximate && locSnap.location.city
+          ? locSnap.location
+          : null;
+      let weather = null as Awaited<ReturnType<typeof getWeather>>;
+      if (loc) {
+        const remaining = Math.max(0, deadline - Date.now());
+        if (remaining > 150) {
+          weather = await Promise.race([
+            getWeather(loc).catch(() => null),
+            new Promise<null>((res) => setTimeout(() => res(null), remaining)),
+          ]);
+        }
+        if (weather?.stale) weather = null;
+      }
+      const modules =
+        bootReportRef.current && bootReportRef.current.length
+          ? bootReportRef.current
+          : await probeBootModules();
       if (cancelled || bootSpokenRef.current) return;
       bootSpokenRef.current = true;
+
       const lang = langRef.current;
-      const master = settings.masterName || "master";
+      const lastRaw = localStorage.getItem(BOOT_VARIANT_KEY);
+      const last = lastRaw === null ? -1 : Number(lastRaw);
+      let variant = Math.floor(Math.random() * BOOT_VARIANT_COUNT);
+      if (Number.isFinite(last) && variant === last) variant = (variant + 1) % BOOT_VARIANT_COUNT;
+      try {
+        localStorage.setItem(BOOT_VARIANT_KEY, String(variant));
+      } catch {
+        /* storage unavailable */
+      }
       const w = weather
         ? {
             temp: Math.round(weather.current.temperature),
             condition: weather.current.condition,
             rain: weather.forecast[0]?.rainChance || 0,
-            location: weather.location.city || weather.location.name,
+            location: formatLocation(loc!),
             high: Math.round(weather.forecast[0]?.high ?? weather.current.temperature),
             low: Math.round(weather.forecast[0]?.low ?? weather.current.temperature),
           }
         : null;
       const line = buildBootAnnouncement({
         now: new Date(),
-        master,
+        master: "Master",
         lang,
-        checks: { ui: true, stt: sttLive, tts: "speechSynthesis" in window },
-        location: loc ? formatLocation(loc) : null,
+        modules,
+        location: loc ? { city: loc.city, region: loc.region, country: loc.country } : null,
         weather: w,
+        variant,
       });
       pushMsg({ role: "ai", text: line, accent: STATE_COLORS.completed.accent });
       floatConversation("", line, "completed");
       if (speakOn && "speechSynthesis" in window) {
         resetRecord();
-        speak(line, lang, undefined, () => resetRecord());
+        speak(line, lang, { rate: 0.97, pitch: 1.03 }, () => resetRecord());
       }
     };
     void run();
@@ -2504,7 +2590,14 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
   /* ---------------- render ---------------- */
 
   if (!booted) {
-    return <BootScreen onComplete={() => setBooted(true)} />;
+    return (
+      <BootScreen
+        onComplete={(checks) => {
+          bootReportRef.current = checks.map((c) => ({ label: c.label, state: c.state }));
+          setBooted(true);
+        }}
+      />
+    );
   }
 
   return (

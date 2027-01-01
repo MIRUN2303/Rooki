@@ -61,6 +61,9 @@ const sttProxy = {
 
 export default defineConfig({
   plugins: [react()],
+  /* packaged Electron loads dist/index.html over file:// — absolute /assets
+     paths resolve to the drive root and the app stays blank; relative works */
+  base: "./",
   server: { host: true, proxy: sttProxy },
   preview: { host: true, proxy: sttProxy },
 });

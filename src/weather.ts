@@ -130,10 +130,17 @@ function makeCacheKey(location: LocationContext, type: "current" | "forecast"): 
 /* ---- Fetch from wttr.in ---- */
 
 async function fetchWttr(location: LocationContext): Promise<any> {
-  const url = `/wttr/${encodeURIComponent(`${location.latitude},${location.longitude}`)}?format=j1`;
-  const r = await fetch(url, { signal: AbortSignal.timeout(15000) });
-  if (!r.ok) throw new Error(`Weather service error: ${r.status}`);
-  return r.json();
+  const path = `${encodeURIComponent(`${location.latitude},${location.longitude}`)}?format=j1`;
+  /* packaged Electron has no Vite /wttr proxy (file://); wttr.in sends CORS * */
+  for (const url of [`/wttr/${path}`, `https://wttr.in/${path}`]) {
+    try {
+      const r = await fetch(url, { signal: AbortSignal.timeout(12000) });
+      if (r.ok) return r.json();
+    } catch {
+      /* try next source */
+    }
+  }
+  throw new Error("Weather service unavailable");
 }
 
 /* ---- Transform wttr.in response ---- */

@@ -39,7 +39,6 @@ const apps = await import("../src/apps");
 const fileCmd = await import("../src/files");
 const gl = await import("../src/goal");
 const vc = await import("../src/voice");
-const db = await import("../src/DailyBriefing");
 
 /* ---- location: "Locate Sri Shakti Theatre, Tirupur" must resolve to
    Sri Sakthi Cinemas (Tiruppur), not the similarly-named temple in Mettupalayam.
@@ -892,29 +891,266 @@ const loadedLayout = ui.loadLayoutSizes();
 assert(loadedLayout.calendar === "wide" && loadedLayout.map === "compact" && !("bogus" in loadedLayout), "layout sizes persist per tab and drop junk");
 ui.saveLayoutSizes({});
 
-/* ---- spoken boot announcement ---- */
-const morningBrief = db.buildBootAnnouncement({
-  now: new Date(2027, 0, 1, 8, 5),
-  master: "mirun",
-  checks: { ui: true, stt: true, tts: true },
-  location: "Chennai, Tamil Nadu, India",
-  weather: { temp: 28, condition: "Sunny", rain: 10, location: "Chennai", high: 30, low: 24 },
+/* ---- spoken boot announcement (personality + live data, no invented info) ---- */
+const bg = await import("../src/bootGreeting");
+const bootModules = [
+  { label: "Interface", state: "ok" },
+  { label: "STT — TinyASR", state: "ok" },
+  { label: "Voice Out", state: "ok" },
+];
+const morningBrief = bg.buildBootAnnouncement({
+  now: new Date(2027, 0, 1, 9, 15),
+  modules: bootModules,
+  location: { city: "Coimbatore", region: "Tamil Nadu", country: "India" },
+  weather: { temp: 28, condition: "Sunny", rain: 10 },
+  variant: 0,
 });
-assert(morningBrief.startsWith("Good morning, mirun."), "morning greeting addresses master");
+assert(morningBrief.startsWith("Good morning, Master."), "morning greeting addresses Master");
 assert(
-  morningBrief.includes("UI core") && morningBrief.includes("STT") && morningBrief.includes("voice out") && morningBrief.includes("active"),
-  "boot brief reports all three loaded modules active"
+  morningBrief.includes("Interface") && /TinyASR/.test(morningBrief) && /Voice Out/i.test(morningBrief),
+  "boot brief names actual loaded modules dynamically"
 );
-assert(morningBrief.includes("Chennai, Tamil Nadu, India"), "boot brief includes live location");
-assert(morningBrief.includes("28 degrees") && morningBrief.includes("Sunny") && morningBrief.includes("10 percent"), "boot brief includes weather");
-assert(/8:05\s?AM/.test(morningBrief), "boot brief includes the time");
-const nightBrief = db.buildBootAnnouncement({
-  now: new Date(2027, 0, 1, 23, 30),
-  master: "mirun",
-  checks: { ui: true, stt: false, tts: true },
+assert(/three/i.test(morningBrief) && /(up and running|online)/.test(morningBrief), "boot brief confirms all systems active");
+assert(morningBrief.includes("Coimbatore, Tamil Nadu") && morningBrief.includes("28 degrees") && morningBrief.includes("sunny"), "boot brief includes live city/region and weather");
+assert(!/rain/i.test(morningBrief), "rain chance omitted when it is not relevant");
+assert(/9:15\s?AM/.test(morningBrief), "boot brief uses 12-hour local time");
+for (const robotic of ["System status:", "Current location:", "Weather report:", "The time is"]) {
+  assert(!morningBrief.includes(robotic), `boot brief avoids robotic label: ${robotic}`);
+}
+const rainyBrief = bg.buildBootAnnouncement({
+  now: new Date(2027, 0, 1, 15, 52),
+  modules: bootModules,
+  location: { city: "Coimbatore", region: "Tamil Nadu" },
+  weather: { temp: 30, condition: "Partly cloudy", rain: 70 },
+  variant: 1,
 });
-assert(nightBrief.startsWith("Hey mirun.") && !/good night/i.test(nightBrief), "night greeting is hey master, never good night");
-assert(nightBrief.includes("STT not ready"), "boot brief reports a module that did not come up");
-assert(db.getTimeGreeting(23).text === "Hey" && db.getTimeGreeting(9).text === "Good morning", "time greeting periods");
+assert(rainyBrief.startsWith("Good afternoon, Master."), "afternoon greeting");
+assert(/rain/i.test(rainyBrief) && /70/.test(rainyBrief), "rain chance mentioned when relevant");
+const eveningBrief = bg.buildBootAnnouncement({
+  now: new Date(2027, 0, 1, 19, 10),
+  modules: bootModules,
+  variant: 0,
+});
+assert(eveningBrief.startsWith("Good evening, Master."), "evening greeting");
+assert(!/degrees|Coimbatore|Tamil Nadu/.test(eveningBrief), "location and weather skipped when unavailable");
+const nightBrief = bg.buildBootAnnouncement({
+  now: new Date(2027, 0, 1, 23, 30),
+  modules: bootModules,
+  variant: 0,
+});
+assert(nightBrief.startsWith("Hey, Master.") && !/good night/i.test(nightBrief), "night greeting is Hey, Master");
+const degradedBrief = bg.buildBootAnnouncement({
+  now: new Date(2027, 0, 1, 10, 0),
+  modules: [
+    { label: "Interface", state: "ok" },
+    { label: "STT — TinyASR", state: "degraded" },
+    { label: "Voice Out", state: "ok" },
+  ],
+  variant: 0,
+});
+assert(/TinyASR/.test(degradedBrief) && /warming up/i.test(degradedBrief), "degraded module reported as actual issue");
+assert(!/all three|three systems are up|online and ready/i.test(degradedBrief), "degraded module is not claimed active");
+const v0 = bg.buildBootAnnouncement({ now: new Date(2027, 0, 1, 9, 0), modules: bootModules, variant: 0 });
+const v1 = bg.buildBootAnnouncement({ now: new Date(2027, 0, 1, 9, 0), modules: bootModules, variant: 1 });
+const v2 = bg.buildBootAnnouncement({ now: new Date(2027, 0, 1, 9, 0), modules: bootModules, variant: 2 });
+assert(new Set([v0, v1, v2]).size === 3, "greeting varies between launches");
+assert(bg.spokenModuleName("STT — TINYASR") === "STT TinyASR", "module labels spoken naturally");
+assert(bg.parseBootReport('[{"label":"Interface","state":"ok"}]')?.[0].label === "Interface", "boot report query parses");
+assert(bg.parseBootReport("not json") === null, "junk boot report ignored");
+
+/* ---- location service: fresh fix, accuracy, reverse geocode, fallbacks ---- */
+loc.resetLocationServiceForTests();
+const nowTs = Date.now();
+assert(loc.isFreshFix({ latitude: 11.15, longitude: 77.36, accuracy: 150, timestamp: nowTs }), "fresh WiFi fix accepted");
+assert(!loc.isFreshFix({ latitude: 11.15, longitude: 77.36, accuracy: 150, timestamp: nowTs - 10 * 60 * 1000 }), "stale fix rejected");
+assert(!loc.isFreshFix({ latitude: 11.15, longitude: 77.36, accuracy: 20000, timestamp: nowTs }), "inaccurate fix rejected");
+assert(!loc.isFreshFix({ latitude: 0, longitude: 0, accuracy: 10, timestamp: nowTs }), "null island rejected");
+assert(loc.mapNativePermission("Allowed") === "granted" && loc.mapNativePermission("Denied") === "denied" && loc.mapNativePermission("Unspecified") === "prompt", "native permission mapping");
+assert(loc.nativeErrorKind("timeout") === "timeout" && loc.nativeErrorKind("permission_denied") === "denied" && loc.nativeErrorKind("device_disabled") === "unavailable", "native error classification");
+assert(loc.browserErrorKind(1) === "denied" && loc.browserErrorKind(2) === "unavailable" && loc.browserErrorKind(3) === "timeout", "browser error classification");
+const nom = loc.nominatimToResult(
+  {
+    display_name: "Puluvapatti, Tiruppur, Tamil Nadu, 641603, India",
+    lat: "11.156",
+    lon: "77.3599",
+    address: { suburb: "Puluvapatti", state_district: "Tiruppur", state: "Tamil Nadu", postcode: "641603", country: "India" },
+  },
+  11.156,
+  77.3599
+);
+assert(
+  nom.locality === "Puluvapatti" && nom.district === "Tiruppur" && nom.city === "Tiruppur" && nom.postalCode === "641603" && nom.region === "Tamil Nadu" && nom.latitude === 11.156,
+  "nominatim reverse includes locality/district/city/postcode and keeps device coords"
+);
+
+const realFetch = globalThis.fetch;
+const geoStub = async (input: any) => {
+  const url = String(input);
+  if (url.includes("ipwho.is")) {
+    return new Response(
+      JSON.stringify({ success: true, latitude: 11.1, longitude: 77.3, city: "Tiruppur", region: "Tamil Nadu", country: "India" }),
+      { status: 200, headers: { "content-type": "application/json" } }
+    );
+  }
+  if (url.includes("nominatim") && url.includes("/reverse")) {
+    const u = new URL(url, "https://example.test");
+    const lat = Number(u.searchParams.get("lat"));
+    const lon = Number(u.searchParams.get("lon"));
+    const city = Math.abs(lat - 13.0827) < 0.02 ? "Chennai" : "Tiruppur";
+    return new Response(
+      JSON.stringify({
+        display_name: `${city}, Tamil Nadu, India`,
+        lat: String(lat),
+        lon: String(lon),
+        address: { suburb: "Central", state_district: city, state: "Tamil Nadu", postcode: "641603", country: "India" },
+      }),
+      { status: 200, headers: { "content-type": "application/json" } }
+    );
+  }
+  return new Response("{}", { status: 404 });
+};
+const winAny = (globalThis as unknown as { window: { rookiDesktop?: unknown } }).window;
+const savedBridge = winAny.rookiDesktop;
+try {
+  globalThis.fetch = geoStub as typeof fetch;
+  winAny.rookiDesktop = {
+    getNativeLocation: async () => ({
+      ok: true,
+      latitude: 11.155619,
+      longitude: 77.360153,
+      accuracy: 212,
+      timestamp: Date.now(),
+      positionSource: "WiFi",
+      permission: "Allowed",
+    }),
+  };
+  const snapA = await loc.refreshLocation({ allowApprox: false, force: true });
+  assert(
+    snapA.status === "active" && snapA.provider === "windows-native" && snapA.positionSource === "WiFi" && snapA.permission === "granted",
+    "native Windows fix stored with provider + permission"
+  );
+  assert(
+    snapA.location?.latitude === 11.155619 && snapA.location?.longitude === 77.360153,
+    "device coordinates preserved (not replaced by geocoder)"
+  );
+  assert(
+    snapA.location?.accuracy === 212 && snapA.location?.city === "Tiruppur" && snapA.location?.region === "Tamil Nadu" && snapA.location?.postalCode === "641603",
+    "reverse geocode populates city/region/accuracy"
+  );
+  assert(snapA.location?.approximate === false, "native fix is not approximate");
+
+  winAny.rookiDesktop = {
+    getNativeLocation: async () => ({
+      ok: true,
+      latitude: 13.0827,
+      longitude: 80.2707,
+      accuracy: 80,
+      timestamp: Date.now(),
+      positionSource: "Satellite",
+      permission: "Allowed",
+    }),
+  };
+  const snapB = await loc.refreshLocation({ allowApprox: false, force: true });
+  assert(snapB.location?.city === "Chennai" && snapB.location?.latitude === 13.0827, "changed coordinates resolve to the new city");
+
+  loc.resetLocationServiceForTests();
+  winAny.rookiDesktop = {
+    getNativeLocation: async () => ({ ok: false, error: "permission_denied", permission: "Denied", message: "denied" }),
+  };
+  globalThis.fetch = (async () => new Response("{}", { status: 503 })) as typeof fetch;
+  const snapDenied = await loc.refreshLocation({ allowApprox: true, force: true });
+  assert(
+    snapDenied.status === "failed" && snapDenied.errorKind === "denied" && snapDenied.permission === "denied" && snapDenied.location === null,
+    "permission denied reported as denied, no invented location"
+  );
+
+  winAny.rookiDesktop = { getNativeLocation: async () => ({ ok: false, error: "timeout", permission: "Allowed" }) };
+  const snapTimeout = await loc.refreshLocation({ allowApprox: false, force: true });
+  assert(snapTimeout.status === "failed" && snapTimeout.errorKind === "timeout", "timeout reported distinctly");
+
+  loc.resetLocationServiceForTests();
+  globalThis.fetch = geoStub as typeof fetch;
+  winAny.rookiDesktop = { getNativeLocation: async () => ({ ok: false, error: "device_disabled", permission: "Allowed" }) };
+  const snapApprox = await loc.refreshLocation({ allowApprox: true, force: true });
+  assert(
+    snapApprox.status === "active" && snapApprox.location?.approximate === true && snapApprox.location?.source === "ip" && snapApprox.provider === "ip-approx",
+    "IP fallback clearly marked approximate"
+  );
+  assert(snapApprox.location?.latitude === 11.1 && snapApprox.location?.longitude === 77.3, "IP fallback keeps network estimate coords");
+
+  loc.resetLocationServiceForTests();
+  localStorage.setItem(
+    "rooki.location.v1",
+    JSON.stringify({
+      name: "Coimbatore, Tamil Nadu, India",
+      city: "Coimbatore",
+      region: "Tamil Nadu",
+      country: "India",
+      latitude: 11.0168,
+      longitude: 76.9558,
+      timezone: "Asia/Kolkata",
+      source: "saved",
+      updatedAt: Date.now() - 86400000,
+    })
+  );
+  globalThis.fetch = (async () => new Response("{}", { status: 503 })) as typeof fetch;
+  winAny.rookiDesktop = { getNativeLocation: async () => ({ ok: false, error: "permission_denied", permission: "Denied" }) };
+  const snapStale = await loc.refreshLocation({ allowApprox: false, force: true });
+  assert(snapStale.location === null && snapStale.status === "failed", "saved/stale city is never substituted for a fresh detection");
+
+  const weatherMod = await import("../src/weather");
+  weatherMod.clearWeatherCache();
+  let weatherUrl = "";
+  globalThis.fetch = (async (input: any) => {
+    const url = String(input);
+    weatherUrl = url;
+    if (url.includes("wttr.in") || url.startsWith("/wttr/")) {
+      return new Response(
+        JSON.stringify({
+          current_condition: [
+            {
+              temp_C: "28",
+              FeelsLikeC: "31",
+              weatherDesc: [{ value: "Sunny" }],
+              humidity: "50",
+              windspeedKmph: "8",
+              winddir16Point: "E",
+              pressure: "1010",
+              visibility: "10",
+              uvIndex: "6",
+            },
+          ],
+          weather: [
+            {
+              date: "2027-01-01",
+              maxtempC: "30",
+              mintempC: "22",
+              astronomy: [{ sunrise: "6:00 AM", sunset: "6:00 PM" }],
+              hourly: [
+                { time: "1200", chanceofrain: "65", precipMM: "0", weatherDesc: [{ value: "Sunny" }], uvIndex: "6" },
+                { time: "600", chanceofrain: "20", precipMM: "0", weatherDesc: [{ value: "Sunny" }], uvIndex: "1" },
+              ],
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }
+    return new Response("{}", { status: 404 });
+  }) as typeof fetch;
+  const detected = snapA.location!;
+  const wres = await weatherMod.getWeather(detected);
+  assert(
+    !!wres && wres.current.temperature === 28 && wres.location.latitude === 11.155619 && wres.location.longitude === 77.360153,
+    "weather result tied to detected coordinates"
+  );
+  assert(/11\.1556/.test(decodeURIComponent(weatherUrl)), `weather request uses detected coordinates (${weatherUrl})`);
+} finally {
+  globalThis.fetch = realFetch;
+  if (savedBridge === undefined) delete winAny.rookiDesktop;
+  else winAny.rookiDesktop = savedBridge;
+  loc.resetLocationServiceForTests();
+  localStorage.removeItem("rooki.location.v1");
+}
 
 console.log("selfcheck OK");

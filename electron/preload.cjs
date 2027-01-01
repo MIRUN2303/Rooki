@@ -59,6 +59,9 @@ contextBridge.exposeInMainWorld("rookiDesktop", {
   maximizeWindow: () =>
     ipcRenderer.send("rooki:window:maximize"),
 
+  // Native OS location (Windows WinRT Geolocator via main process)
+  getNativeLocation: () => ipcRenderer.invoke("rooki:location:get"),
+
   // Platform info
   isDesktop: true,
   platform: process.platform,

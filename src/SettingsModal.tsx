@@ -22,6 +22,41 @@ import {
   setOutputDeviceId,
   getInputDeviceId,
 } from "./voice";
+import {
+  formatLocationFull,
+  getLocationSnapshot,
+  onLocationChange,
+  queryLocationPermission,
+  refreshLocation,
+  type LocationPermission,
+  type LocationSnapshot,
+} from "./location";
+
+type SettingsSection = "general" | "audio" | "ai" | "location" | "desktop";
+
+function permissionLabel(p: LocationPermission): string {
+  if (p === "granted") return "Granted";
+  if (p === "denied") return "Denied";
+  if (p === "unsupported") return "Not supported";
+  return "Not requested";
+}
+
+function detectionLabel(status: LocationSnapshot["status"]): string {
+  if (status === "active") return "Active";
+  if (status === "searching") return "Searching…";
+  if (status === "failed") return "Failed";
+  return "Not checked";
+}
+
+function sourceLabel(snap: LocationSnapshot): string {
+  if (!snap.provider) return "—";
+  if (snap.provider === "windows-native") {
+    return `Windows location service${snap.positionSource ? ` (${snap.positionSource})` : ""}`;
+  }
+  if (snap.provider === "browser-gps") return "Browser geolocation";
+  if (snap.provider === "ip-approx") return "Network estimate (IP) — approximate";
+  return snap.provider;
+}
 
 interface Props {
   open: boolean;
@@ -38,12 +73,16 @@ export default function SettingsModal({ open, settings, onChange, onClose, onCle
   const [notes, setNotes] = useState<Partial<Record<ProviderId, string>>>({});
   const [inputDevices, setInputDevices] = useState<MediaDeviceInfo[]>([]);
   const [outputDevices, setOutputDevices] = useState<MediaDeviceInfo[]>([]);
-  const [section, setSection] = useState<"general" | "audio" | "ai" | "desktop">("general");
+  const [section, setSection] = useState<SettingsSection>("general");
+  const [locSnap, setLocSnap] = useState<LocationSnapshot>(() => getLocationSnapshot());
+  const [locPerm, setLocPerm] = useState<LocationPermission>(() => getLocationSnapshot().permission);
+  const [locBusy, setLocBusy] = useState(false);
   const isDesktop = typeof window !== "undefined" && !!window.rookiDesktop;
-  const sections: { id: "general" | "audio" | "ai" | "desktop"; label: string; sub: string }[] = [
+  const sections: { id: SettingsSection; label: string; sub: string }[] = [
     { id: "general", label: "General", sub: "Name & memory" },
     { id: "audio", label: "Audio", sub: "Mic & speaker" },
     { id: "ai", label: "AI Model", sub: "Providers & keys" },
+    { id: "location", label: "Location", sub: "GPS & diagnostics" },
     ...(isDesktop ? [{ id: "desktop" as const, label: "Desktop", sub: "Window & card" }] : []),
   ];
 
@@ -62,6 +101,35 @@ export default function SettingsModal({ open, settings, onChange, onClose, onCle
     navigator.mediaDevices.addEventListener("devicechange", refreshDevices);
     return () => navigator.mediaDevices.removeEventListener("devicechange", refreshDevices);
   }, [open, refreshDevices]);
+
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    setLocSnap(getLocationSnapshot());
+    void queryLocationPermission().then((p) => {
+      if (alive) setLocPerm(p);
+    });
+    const off = onLocationChange((s) => {
+      if (!alive) return;
+      setLocSnap(s);
+      setLocPerm(s.permission);
+    });
+    return () => {
+      alive = false;
+      off();
+    };
+  }, [open]);
+
+  const refreshLocationNow = async () => {
+    setLocBusy(true);
+    try {
+      const snap = await refreshLocation({ force: true, allowApprox: true });
+      setLocSnap(snap);
+      setLocPerm(snap.permission);
+    } finally {
+      setLocBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -259,6 +327,66 @@ export default function SettingsModal({ open, settings, onChange, onClose, onCle
                 {!isOutputDeviceSupported() && (
                   <p className="set-hint">Output device selection isn't supported by this browser.</p>
                 )}
+              </div>
+            )}
+
+            {section === "location" && (
+              <div className="set-group">
+                <span className="set-group-title">Location diagnostics</span>
+                <div className="set-row">
+                  <span>Permission</span>
+                  <span className={`set-tag ${locPerm === "granted" ? "ok" : ""}`}>
+                    {permissionLabel(locPerm === "unknown" ? locSnap.permission : locPerm)}
+                  </span>
+                </div>
+                <div className="set-row">
+                  <span>Detection</span>
+                  <span>{locBusy || locSnap.status === "searching" ? "Searching…" : detectionLabel(locSnap.status)}</span>
+                </div>
+                <div className="set-row">
+                  <span>Detected location</span>
+                  <span>{locSnap.location ? formatLocationFull(locSnap.location) : "—"}</span>
+                </div>
+                <div className="set-row">
+                  <span>Coordinates</span>
+                  <span>
+                    {locSnap.location
+                      ? `${locSnap.location.latitude.toFixed(6)}, ${locSnap.location.longitude.toFixed(6)}`
+                      : "—"}
+                  </span>
+                </div>
+                <div className="set-row">
+                  <span>Accuracy</span>
+                  <span>
+                    {locSnap.location?.accuracy != null
+                      ? `${locSnap.location.approximate ? "~" : "±"}${Math.round(locSnap.location.accuracy)} m`
+                      : "—"}
+                  </span>
+                </div>
+                <div className="set-row">
+                  <span>Last updated</span>
+                  <span>
+                    {locSnap.updatedAt ? new Date(locSnap.updatedAt).toLocaleString() : "—"}
+                  </span>
+                </div>
+                <div className="set-row">
+                  <span>Source</span>
+                  <span>{sourceLabel(locSnap)}</span>
+                </div>
+                {locSnap.location?.approximate && (
+                  <p className="set-hint err">
+                    This is a coarse network (IP) estimate, not a device fix.
+                  </p>
+                )}
+                {locSnap.error && <p className="set-hint err">{locSnap.error}</p>}
+                <button className="set-btn" disabled={locBusy} onClick={refreshLocationNow}>
+                  {locBusy || locSnap.status === "searching" ? "Refreshing…" : "Refresh location"}
+                </button>
+                <p className="set-hint">
+                  Desktop uses Windows location services (Wi-Fi/GPS) via the native Windows provider; a
+                  browser uses geolocation. Addresses come from OpenStreetMap Nominatim / Photon. IP estimates
+                  are only used as a clearly marked fallback.
+                </p>
               </div>
             )}
 

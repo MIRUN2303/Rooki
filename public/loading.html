@@ -411,7 +411,14 @@ body{
     overallPct.textContent = "100%";
     overallFill.style.width = "100%";
     shell.classList.add("complete");
-    setTimeout(() => location.replace(APP_URL), LEAVE_MS);
+    /* hand the real check names + states to the app for the spoken welcome */
+    const report = Object.values(cards).map((c) => ({
+      label: (c.el.querySelector("h2")?.textContent || "").trim(),
+      state: c.phase,
+    }));
+    const sep = APP_URL.includes("?") ? "&" : "?";
+    const target = `${APP_URL}${sep}boot=${encodeURIComponent(JSON.stringify(report))}`;
+    setTimeout(() => location.replace(target), LEAVE_MS);
   }
 
   function renderOverall() {
