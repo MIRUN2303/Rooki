@@ -940,8 +940,9 @@ export function storeSmartMemory(text: string, opts?: { explicit?: boolean }): {
 
 /** Silently persist detected language as identity (Mark-LI pattern).
     Upsert dedupes on key, so calling every turn is free. */
-export function rememberLanguage(lang: "en" | "zh"): void {
-  upsertMemory("fact", `User communicates in ${lang === "zh" ? "Chinese" : "English"}.`, {
+export function rememberLanguage(lang: "en" | "zh" | "ta"): void {
+  const label = lang === "zh" ? "Chinese" : lang === "ta" ? "Tamil" : "English";
+  upsertMemory("fact", `User communicates in ${label}.`, {
     memoryType: "permanent",
     category: "identity",
     key: "language",

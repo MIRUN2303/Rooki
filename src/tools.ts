@@ -49,7 +49,7 @@ import {
   type LayoutPanel,
   type UiSize,
 } from "./uiControl";
-import { isSelfLocateRequest, type ResearchResult } from "./engine";
+import { isSelfLocateRequest, langName, type ReplyLang, type ResearchResult } from "./engine";
 import {
   decideGoal,
   runGoal,
@@ -80,6 +80,8 @@ import {
 
 export interface ToolDeps {
   lang: "en" | "zh";
+  /** reply language when it differs from the UI language (Tamil) */
+  replyLang?: ReplyLang;
   settings: Settings;
   userText: string;
   performOpen: (kind: "youtube" | "music", query: string, lang: "en" | "zh") => { query: string; kind: "video" | "music" };
@@ -2053,7 +2055,7 @@ function quizTool(topic: string): ToolDef {
       const q = await llmJson<QuizQuestion>(
         deps.settings,
         QUIZ_MAKE,
-        `Topic: ${t}. Language: ${deps.lang === "zh" ? "Chinese" : "English"}.`,
+        `Topic: ${t}. Language: ${langName(deps.replyLang ?? deps.lang)}.`,
         { purpose: "quiz", maxTokens: 200, temperature: 0.7 }
       );
       if (!q || !Array.isArray(q.options) || q.options.length < 2) {
@@ -2131,7 +2133,7 @@ export const INTERACTION_TOOL: ToolDef = {
       const type = normInteractionType(args.type) as InteractionType;
       if (!INTERACTION_TYPES.includes(type)) return { ok: false, error: `unknown type "${type}"`, unsupported: true };
       updateInteraction({ type, objective: String(args.objective ?? it.objective), state: {}, history: [], asked: [], round: 1, score: 0 });
-      const step = await interactionStep(deps.settings, deps.lang, "");
+      const step = await interactionStep(deps.settings, deps.replyLang ?? deps.lang, "");
       return { ok: true, data: { activity: friendlyType(type), switched: true, reply: step?.reply } };
     }
     if (action === "start") {
@@ -2140,7 +2142,7 @@ export const INTERACTION_TOOL: ToolDef = {
       const theme = String(args.theme ?? "").trim();
       const objective = String(args.objective ?? "").trim();
       startInteraction(type, theme, objective);
-      const step = await interactionStep(deps.settings, deps.lang, "");
+      const step = await interactionStep(deps.settings, deps.replyLang ?? deps.lang, "");
       if (!step) {
         stopInteraction();
         return { ok: false, error: "opening move failed", unsupported: true };
@@ -2150,7 +2152,7 @@ export const INTERACTION_TOOL: ToolDef = {
     const cur = getActiveInteraction();
     if (!cur) return { ok: false, error: "no active activity — use action:start first", unsupported: true };
     const reply = String(args.reply ?? deps.userText ?? "").trim();
-    const step = await interactionStep(deps.settings, deps.lang, reply);
+    const step = await interactionStep(deps.settings, deps.replyLang ?? deps.lang, reply);
     if (!step) return { ok: false, error: "next move failed", unsupported: true };
     return {
       ok: true,

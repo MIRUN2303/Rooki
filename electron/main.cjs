@@ -40,6 +40,7 @@ if (fs.existsSync(path.join(PORTABLE_NODE, "node.exe"))) {
 }
 const VENV_PY = path.join(TOOLS_DIR, "venv", "Scripts", "python.exe");
 const STT_SERVER = path.join(getRoot(), "stt_server.py");
+const TTS_SERVER = path.join(getRoot(), "tts_server.py");
 const AGENT_SERVER = path.join(TOOLS_DIR, "agent", "server.mjs");
 const VITE_JS = path.join(getRoot(), "node_modules", "vite", "bin", "vite.js");
 
@@ -133,7 +134,8 @@ app.whenReady().then(() => {
 
   /* background children — killed on quit */
   startService("agent", "node", [AGENT_SERVER]).catch(() => {});
-  startService("stt", findPython(), findPythonArgs()).catch(() => {});
+  startService("stt", findPython(), findPythonArgs(STT_SERVER)).catch(() => {});
+  startService("tts", findPython(), findPythonArgs(TTS_SERVER)).catch(() => {});
 
   app.on("activate", () => {
     if (!mainWindow) return;
@@ -244,9 +246,9 @@ function findPython() {
   return "py";
 }
 
-function findPythonArgs() {
-  if (fs.existsSync(VENV_PY)) return [STT_SERVER];
-  return ["-3.13", STT_SERVER];
+function findPythonArgs(script = STT_SERVER) {
+  if (fs.existsSync(VENV_PY)) return [script];
+  return ["-3.13", script];
 }
 
 function waitForPort(port, timeoutMs = 5000) {

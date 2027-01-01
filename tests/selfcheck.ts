@@ -1598,4 +1598,60 @@ const falseDoneOut = await gl.runGoal(
 );
 assert(falseDoneOut.status === "failed" && falseDoneCalls === 3, "repeated false done claims stop instead of looping forever");
 
+/* ---- loop guard + fail-closed governance (OpenJarvis port) + Tamil reply lang ---- */
+const lg = await import("../src/loopGuard");
+const engMod = await import("../src/engine");
+
+assert(engMod.detectLang("வணக்கம் ரூக்கி") === "ta", "Tamil script detected as reply language");
+assert(engMod.detectLang("Open Google Maps", "ta") === "en", "English text stays English even if STT hint says ta");
+assert(engMod.detectLang("你好") === "zh", "Chinese script still detected");
+assert(engMod.langName("ta").includes("Tamil"), "Tamil reply language name");
+
+const guard = new lg.LoopGuard({ isPollingTool: lg.isPollingToolName });
+assert(!guard.checkCall("cursor.click", { name: "Next" }).blocked, "first call allowed");
+assert(!guard.checkCall("cursor.click", { name: "Next" }).blocked, "second identical call allowed");
+assert(!guard.checkCall("cursor.click", { name: "Next" }).blocked, "third identical call allowed");
+const warnV = guard.checkCall("cursor.click", { name: "Next" });
+assert(!warnV.blocked && warnV.warned, "fourth identical call warns before blocking");
+assert(guard.checkCall("cursor.click", { name: "Next" }).blocked, "fifth identical call is blocked");
+for (let i = 0; i < 12; i++) {
+  const v = guard.checkCall("cursor.click", { name: `Field ${i}` });
+  assert(!v.blocked, "non-polling varied click never trips poll budget");
+}
+
+guard.reset();
+assert(!guard.checkCall("app.focus", { name: "A" }).blocked, "ping-pong A1");
+assert(!guard.checkCall("app.focus", { name: "B" }).blocked, "ping-pong B1");
+assert(!guard.checkCall("app.focus", { name: "A" }).blocked, "ping-pong A2");
+assert(guard.checkCall("app.focus", { name: "B" }).warned, "ping-pong warns on first cycle");
+assert(guard.checkCall("app.focus", { name: "A" }).blocked, "ping-pong blocks on second cycle");
+
+guard.reset();
+for (let i = 1; i <= 5; i++) assert(!guard.checkCall("wait", { seconds: i }).blocked, "poll budget allows 5");
+assert(guard.checkCall("wait", { seconds: 6 }).warned, "poll budget sixth warns");
+assert(guard.checkCall("wait", { seconds: 7 }).blocked, "poll budget seventh blocks");
+
+assert(!lg.authorizeToolCall(undefined, {}, false).allowed, "unknown tool denied");
+assert(!lg.authorizeToolCall({ name: "x", permission: "auto" }, null, true).allowed, "non-object args denied");
+assert(!lg.authorizeToolCall({ name: "x", permission: "weird" }, {}, true).allowed, "unknown permission denied");
+assert(!lg.authorizeToolCall({ name: "files.delete", permission: "confirm" }, { path: "x" }, false).allowed, "unconfirmed gated tool denied");
+assert(lg.authorizeToolCall({ name: "files.delete", permission: "confirm" }, { path: "x" }, true).allowed, "confirmed gated tool allowed");
+assert(lg.authorizeToolCall({ name: "system.time", permission: "auto" }, {}, false).allowed, "auto tool allowed");
+
+let loopGuardActs = 0;
+let loopGuardTick = 0;
+const loopGuardOut = await gl.runGoal(
+  { goal: "keep clicking next", kind: "computer" as const, history: [], pending: null, cancelled: false },
+  {
+    observe: async () => ({ activeWindow: "App", text: `screen ${loopGuardTick++}`, elements: [] }),
+    act: async () => {
+      loopGuardActs++;
+      return { ok: true, summary: "clicked" };
+    },
+    decide: async () => ({ type: "act" as const, action: { tool: "cursor.click", args: { name: "Next" } } }),
+  }
+);
+assert(loopGuardOut.status === "failed" && loopGuardActs === 4, "goal loop stops on repeated identical calls after one warning");
+assert(loopGuardOut.question?.includes("repeating"), "goal loop explains the loop guard stop");
+
 console.log("selfcheck OK");

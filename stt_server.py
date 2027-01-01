@@ -39,6 +39,7 @@ from fastapi.responses import JSONResponse
 
 try:
     import tinyasr
+    import tinyasr._audio as _tiny_audio
     import tinyasr._models as _tiny_models
     from tinyasr import Model
 except ImportError as e:
@@ -49,6 +50,21 @@ from pathlib import Path
 MODEL_DIR = Path(_HERE) / "tools" / "models" / "tinyasr"
 # tinyasr 0.3.0 keeps verified .gz assets in platformdirs' cache; redirect it to the project folder.
 _tiny_models.user_cache_path = lambda _app: MODEL_DIR
+
+
+def _pcm_chunks(path, samples: int = 4096):
+    """Feed the recognizer >=2048-sample blocks. Upstream _audio.chunks yields
+    1024-sample frames on WAVs, which makes transcribe() return '' on live
+    captures starting ~1s in (tinyasr 0.3.0); 4096 decodes the same audio fine."""
+    audio, _sr = sf.read(str(path), dtype="float32", always_2d=False)
+    if audio.ndim > 1:
+        audio = audio.mean(axis=1)
+    pcm = np.ascontiguousarray(audio, dtype=np.float32)
+    for i in range(0, len(pcm), samples):
+        yield pcm[i:i + samples].tobytes()
+
+
+_tiny_audio.chunks = _pcm_chunks
 
 INDIC_PACK = "ta-te-kn-ml"
 ENGLISH_PACK = "en-es-it-pt"
@@ -219,7 +235,7 @@ def transcribe_auto(wav_path: str) -> tuple[str, str]:
     if english_text:
         return english_text, english_lang or "en"
     if indic_text:
-        return indic_text, indic_lang or "ta"
+        return indic_text, ("en" if not INDIC_CHAR_RE.search(indic_text) else (indic_lang or "ta"))
     return "", ""
 
 

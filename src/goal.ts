@@ -6,6 +6,7 @@
 import { llmJson, type Settings } from "./memory";
 import type { ImageRef } from "./research";
 import { editDistance } from "./typo";
+import { LoopGuard, isPollingToolName } from "./loopGuard";
 
 export type GoalKind = "computer" | "draw" | "order";
 
@@ -570,6 +571,7 @@ async function runGoalLoop(
   const stopped = (): GoalOutcome => ({ status: "cancelled", summary: "Stopped.", steps: session.history.length });
   const maxSteps = Math.max(1, io.maxSteps ?? DEFAULT_GOAL_MAX_STEPS);
   const emit = (t: string) => io.onEvent?.(t);
+  const guard = new LoopGuard({ isPollingTool: isPollingToolName });
 
   /* the user's reply to the task's own question becomes the decision context */
   let choice: string | undefined;
@@ -777,6 +779,7 @@ async function runGoalLoop(
         series.current += 1;
         decideRetries = 0;
         stagnant = 0;
+        guard.reset();
         if (series.current < series.tasks.length) {
           series.taskStart = session.history.length;
           taskStart = series.taskStart;
@@ -827,6 +830,17 @@ async function runGoalLoop(
       continue;
     }
     stagnant = 0;
+
+    /* shared loop guard: warn on the first cycle, block on the second */
+    const verdict = guard.checkCall(decision.action.tool, decision.action.args);
+    if (verdict.blocked) {
+      const reason = `the assistant kept repeating calls (${verdict.reason}) so I stopped instead of looping`;
+      return series ? taskFailed(reason) : stuck(reason);
+    }
+    if (verdict.warned) {
+      choice = `Loop guard warning: ${verdict.reason} Do not repeat this call; choose a different action.`;
+      emit("That call is repeating - trying something else.");
+    }
 
     const risk = riskyAction(decision.action);
     if (risk) {

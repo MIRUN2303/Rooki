@@ -4,8 +4,21 @@
 import { detectIdentityUpdate } from "./memory";
 
 export type Lang = "en" | "zh";
+export type ReplyLang = Lang | "ta";
 export type Bi = { en: string; zh: string };
 export const bi = (en: string, zh: string): Bi => ({ en, zh });
+
+/* Reply language from the user's own words (script first, STT hint second). */
+export function detectLang(text: string, hint?: string): ReplyLang {
+  if (/[\u0B80-\u0BFF]/.test(text)) return "ta";
+  if (/[\u4e00-\u9fa5]/.test(text)) return "zh";
+  if (hint?.toLowerCase() === "ta" && /[\u0B80-\u0D7F]/.test(text)) return "ta";
+  return "en";
+}
+
+export function langName(lang: ReplyLang): string {
+  return lang === "ta" ? "Tamil (தமிழ்)" : lang === "zh" ? "Chinese" : "English";
+}
 
 export type Intent =
   | "research"

@@ -5,6 +5,7 @@
 
 import { llmJson, truncate } from "./providers";
 import type { Settings } from "./memory";
+import { langName, type ReplyLang } from "./engine";
 
 export type InteractionType =
   | "guessing_game" // user asks yes/no questions
@@ -239,7 +240,7 @@ export interface InteractionStepResult {
 
 export async function interactionStep(
   settings: Settings,
-  lang: "en" | "zh",
+  lang: ReplyLang,
   userReply: string
 ): Promise<InteractionStepResult | null> {
   const it = getActiveInteraction();
@@ -260,7 +261,7 @@ export async function interactionStep(
     `State: ${JSON.stringify(it.state ?? {})}`,
     `History:\n${history || "(none yet)"}`,
     `Asked so far:\n${asked.length ? asked.map((a) => `- ${truncate(a, 180)}`).join("\n") : "(none yet)"}`,
-    `Locale: ${lang === "zh" ? "zh (reply in Chinese)" : "en (reply in English)"}`,
+    `Locale: ${lang === "zh" ? "zh (reply in Chinese)" : lang === "ta" ? "ta (reply in Tamil)" : "en (reply in English)"} (${langName(lang)})`,
     "",
     meta
       ? `Turn note: CORRECTION — the user is NOT answering; they are fixing the activity. Acknowledge briefly and ask a fresh, valid ${it.type} question. Do not repeat any old question, do not count this as a round.\nUser said: "${truncate(userReply, 300)}"`

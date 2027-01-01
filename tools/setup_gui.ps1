@@ -60,9 +60,16 @@ function Get-PythonInfo {
 function Test-VenvReady {
     if (-not (Test-Path $VenvPy)) { return $false }
     try {
-        & $VenvPy -c "import tinyasr, fastapi, uvicorn, soundfile, python_multipart" 2>$null | Out-Null
+        & $VenvPy -c "import tinyasr, fastapi, uvicorn, soundfile, python_multipart, piper_tts" 2>$null | Out-Null
         return ($LASTEXITCODE -eq 0)
     } catch { return $false }
+}
+
+function Test-TtsModelReady {
+    $dir = Join-Path $Root "tools\models\piper"
+    if (-not (Test-Path $dir)) { return $false }
+    $f = @(Get-ChildItem $dir -File -Filter "*.onnx" -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 10MB })
+    return ($f.Count -gt 0)
 }
 
 function Test-ModelReady {
@@ -119,7 +126,7 @@ function Build-Plan {
     $node = Get-NodeInfo
     $py = Get-PythonInfo
     $venv = Test-VenvReady
-    $model = Test-ModelReady
+    $model = (Test-ModelReady) -and (Test-TtsModelReady)
     $ff = Test-Ffmpeg
     $pw = Test-Playwright
     $deps = Test-NpmDeps
@@ -157,10 +164,10 @@ function Build-Plan {
         need = ((-not $venv) -and (-not $py.ok)); size = 40
     }
     $items += @{
-        id = "stt"; name = "Voice stack (TinyASR + model)"
+        id = "stt"; name = "Voice stack (TinyASR + Piper TTS + models)"
         status = if ($venv -and $model) { "Installed" } elseif ($venv) { "Packages OK, model missing" } else { "Not installed" }
-        plan = if ($venv -and $model) { "Use existing" } else { "Install packages + download model (~200 MB)" }
-        need = (-not ($venv -and $model)); size = 200
+        plan = if ($venv -and $model) { "Use existing" } else { "Install packages + download models (~300 MB)" }
+        need = (-not ($venv -and $model)); size = 300
     }
     $items += @{
         id = "shortcut"; name = "Desktop shortcut (ROOKI.lnk)"

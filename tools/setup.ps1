@@ -67,9 +67,9 @@ if ($needVenv) {
 
 if (-not (Test-Path $py)) { throw "venv python missing at $py" }
 
-Write-Host "Installing pip packages (TinyASR 0.3.0 + FastAPI) ..."
+Write-Host "Installing pip packages (TinyASR 0.3.0 + FastAPI + Piper TTS) ..."
 & $py -m pip install --upgrade pip
-& $py -m pip install "tinyasr==0.3.0" fastapi uvicorn soundfile python-multipart
+& $py -m pip install "tinyasr==0.3.0" fastapi uvicorn soundfile python-multipart piper-tts
 if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
 
 Write-Host ""
@@ -78,4 +78,9 @@ Write-Host "Downloading/verifying TinyASR models (~77 MB) into tools\models\tiny
 if ($LASTEXITCODE -ne 0) { throw "TinyASR model download failed" }
 
 Write-Host ""
-Write-Host "Done. Start the server with:  tools\venv\Scripts\python.exe stt_server.py"
+Write-Host "Downloading/verifying Piper voice (~63 MB) into tools\models\piper ..."
+& $py (Join-Path $root "tts_server.py") --download-models
+if ($LASTEXITCODE -ne 0) { throw "Piper voice download failed" }
+
+Write-Host ""
+Write-Host "Done. Start the servers with:  tools\venv\Scripts\python.exe stt_server.py  and  tools\venv\Scripts\python.exe tts_server.py"

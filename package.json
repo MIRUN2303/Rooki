@@ -5,10 +5,11 @@
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
-    "dev": "concurrently -k -n VITE,STT -c green,cyan \"vite\" \"tools\\venv\\Scripts\\python.exe stt_server.py\"",
+    "dev": "concurrently -k -n VITE,STT,TTS -c green,cyan,magenta \"vite\" \"tools\\venv\\Scripts\\python.exe stt_server.py\" \"tools\\venv\\Scripts\\python.exe tts_server.py\"",
     "dev:vite": "vite",
     "dev:stt": "tools\\venv\\Scripts\\python.exe stt_server.py",
-    "dev:desktop": "ROOKI_DEV=1 concurrently -k -n VITE,STT,AGENT,ELECTRON -c green,cyan,yellow,magenta \"vite\" \"tools\\venv\\Scripts\\python.exe stt_server.py\" \"node tools/agent/server.mjs\" \"electron .\"",
+    "dev:tts": "tools\\venv\\Scripts\\python.exe tts_server.py",
+    "dev:desktop": "ROOKI_DEV=1 concurrently -k -n VITE,STT,TTS,AGENT,ELECTRON -c green,cyan,magenta,yellow,blue \"vite\" \"tools\\venv\\Scripts\\python.exe stt_server.py\" \"tools\\venv\\Scripts\\python.exe tts_server.py\" \"node tools/agent/server.mjs\" \"electron .\"",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "selfcheck": "vite build --config vite.selfcheck.ts && node dist-selfcheck/selfcheck.js",

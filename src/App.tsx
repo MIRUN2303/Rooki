@@ -49,9 +49,12 @@ import {
   parseQueuePhrase,
   parseChangeSongPhrase,
   bi,
+  detectLang,
+  langName,
   type Bi,
   type ChartData,
   type Lang,
+  type ReplyLang,
   type ResearchResult,
   type Names,
 } from "./engine";
@@ -329,6 +332,7 @@ export default function App() {
   };
 
   const langRef = useRef<Lang>("en");
+  const replyLangRef = useRef<ReplyLang>("en");
   const phaseRef = useRef<VoiceState>("idle");
   const micOnRef = useRef(false);
   const silentSinceRef = useRef(0);
@@ -511,7 +515,7 @@ export default function App() {
       const line = n.missed ? `${n.title}${msg}` : `${lang === "en" ? "Reminder." : "提醒。"} ${n.title}${msg}`;
       window.setTimeout(() => {
         resetRecord();
-        speakQueued(line, lang, () => resetRecord());
+        speakQueued(line, replyLangRef.current, () => resetRecord());
       }, 900);
     });
   }, [booted, speakOn]);
@@ -555,7 +559,7 @@ export default function App() {
           window.rookiDesktop?.notify({ text });
           if (speakOn) {
             resetRecord();
-            speakQueued(text, langRef.current, () => resetRecord());
+            speakQueued(text, replyLangRef.current, () => resetRecord());
           }
         }
       }
@@ -1192,10 +1196,12 @@ export default function App() {
       setSttBusy(true);
       setPhaseBoth("thinking");
       stayThinking = true;
-      const text = await transcribe(blob);
+      const { text, language } = await transcribe(blob);
       if (text) {
         asrRef.current = Math.round(performance.now() - t0);
-        const lang: Lang = /[\u4e00-\u9fa5]/.test(text) ? "zh" : "en";
+        const replyLang = detectLang(text, language);
+        replyLangRef.current = replyLang;
+        const lang: Lang = replyLang === "zh" ? "zh" : "en";
         langRef.current = lang;
         /* show the transcript in the input, then auto-send it */
         setSttText({ text, n: Date.now() });
@@ -1257,7 +1263,7 @@ export default function App() {
       resetRecord();
       startRecord();
       if (!blob || blob.size <= 4096) return; /* noise only - keep listening */
-      const text = await transcribe(blob);
+      const { text } = await transcribe(blob);
       if (!text || !isSpeaking() || phaseRef.current !== "speaking") return;
       if (looksLikeSpokenEcho(text, spokenTextRef.current)) return;
       if (INTERRUPT_RE.test(text)) bargeIn();
@@ -1500,7 +1506,7 @@ export default function App() {
     setPhaseBoth("speaking");
     const started =
       speakOn && line
-        ? speak(line, langRef.current, emotionStyle(emotion ?? ""), () => finishSpeaking(seq))
+        ? speak(line, replyLangRef.current, emotionStyle(emotion ?? ""), () => finishSpeaking(seq))
         : false;
     if (!started) {
       speakTimerRef.current = window.setTimeout(() => {
@@ -1732,10 +1738,10 @@ export default function App() {
     };
   }, []);
 
-  const doChat = async (raw: string, lang: Lang) => {
+  const doChat = async (raw: string, lang: Lang, replyLang: ReplyLang = lang) => {
     if (!anyProviderConfigured(settings)) {
       answer(
-        lang === "zh"
+        replyLang === "zh"
           ? "我现在没接模型，聊不了——去设置里填 API Key 就能正常对话了。"
           : "I'm not connected to a model right now, so I can't really chat - connect your own local model server or add an API key in Settings and I'll actually answer."
       );
@@ -1745,7 +1751,7 @@ export default function App() {
     const mem = compactMemory(retrieveContext(raw, settings));
     const system =
       `You are ${names.assistant}, a voice-first assistant for ${names.master}. ` +
-      `Answer in ${lang === "zh" ? "Chinese" : "English"}, briefly. ` +
+      `Answer in ${langName(replyLang)}, briefly. ` +
       (mem ? `Context:\n${mem}` : "");
     const res = await llmChatResult(settings, system, raw, {
       purpose: "chat",
@@ -1933,7 +1939,7 @@ export default function App() {
         doMap(raw, lang);
         break;
       default:
-        doChat(raw, lang);
+        doChat(raw, lang, replyLangRef.current);
     }
   };
 
@@ -1966,10 +1972,11 @@ export default function App() {
     }
   };
 
-  const aiTurn = async (raw: string, lang: Lang, seq: number) => {
+  const aiTurn = async (raw: string, lang: Lang, seq: number, replyLang: ReplyLang = lang) => {
     const t0 = performance.now();
     const deps = {
       lang,
+      replyLang,
       settings,
       paintDiagram: paintDiagramViaAgent,
       performOpen: (kind: "youtube" | "music", q: string, l: Lang) => performOpen(kind, q, l),
@@ -1983,7 +1990,7 @@ export default function App() {
         saveSettings(next);
       },
     };
-    const outcome = await runTurn(raw, settings, lang, names, deps);
+    const outcome = await runTurn(raw, settings, lang, names, deps, replyLang);
     if (seq !== turnSeqRef.current) return; /* cancelled by stop/new turn */
     if ("error" in outcome) {
       answer(llmDownMsg(lang, outcome.error), "neutral");
@@ -2143,6 +2150,7 @@ export default function App() {
 
   const makeDeps = (raw: string, lang: Lang): ToolDeps => ({
     lang,
+    replyLang: replyLangRef.current,
     settings,
     paintDiagram: paintDiagramViaAgent,
     performOpen: (kind, q, l) => performOpen(kind, q, l),
@@ -2164,7 +2172,7 @@ export default function App() {
     floatConversation(lastUserRef.current, text, "speaking");
     if (speakOn) {
       resetRecord(); /* don't mix own confirmation into the next user utterance */
-      speakQueued(text, langRef.current, () => resetRecord());
+      speakQueued(text, replyLangRef.current, () => resetRecord());
     }
   };
 
@@ -2306,7 +2314,7 @@ export default function App() {
       /^(?:hey\s+\w+[,\s]+)?(?:do you (?:remember|know|recall)|can you remember|what do you (?:remember|know) about|what did i (?:tell|say to) you|recall)\b/i;
     if (recallAsk.test(raw.trim())) {
       const items = memoryRecall(raw).map((m) => ({ kind: m.kind, text: m.text }));
-      if (items.length) return { run: async () => quickReply(recallReply(items, lang)) };
+      if (items.length) return { run: async () => quickReply(recallReply(items, lang)) }; // fallback stays English for Tamil
     }
 
     /* pending goal safety gate: explicit yes/no before purchase or delete */
@@ -2735,7 +2743,7 @@ export default function App() {
       pendingRef.current.push(raw);
       return;
     }
-    void rememberLanguage(lang);
+    void rememberLanguage(replyLangRef.current);
     captureFeedback(raw);
     pushMsg({ role: "user", text: raw });
     floatConversation(raw, "", "thinking");
@@ -2759,7 +2767,7 @@ export default function App() {
       setPhaseBoth("thinking");
       turnRef.current = true;
       const seq = ++turnSeqRef.current;
-      aiTurn(raw, lang, seq).finally(() => {
+      aiTurn(raw, lang, seq, replyLangRef.current).finally(() => {
         if (seq !== turnSeqRef.current) return; /* superseded/cancelled */
         turnRef.current = false;
         /* run any command that arrived while this turn was busy */
@@ -2800,8 +2808,10 @@ export default function App() {
   const send = (input: string) => {
     /* fix mistyped words against command words + remembered places/names */
     const raw = correctSpelling(input);
-    const lang: Lang = /[\u4e00-\u9fa5]/.test(raw) ? "zh" : "en";
+    const replyLang = detectLang(raw);
+    const lang: Lang = replyLang === "zh" ? "zh" : "en";
     langRef.current = lang;
+    replyLangRef.current = replyLang;
     lastUserRef.current = raw;
 
     const mediaActive = !!mediaRef.current && mediaPlayingRef.current;

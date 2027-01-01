@@ -1,8 +1,13 @@
-/* STT Client — posts audio to local TinyASR server (English + Tamil/Indic auto) */
+/* STT Client - posts audio to local TinyASR server (English + Tamil/Indic auto) */
 
 const STT_URL = "http://127.0.0.1:8765/v1/audio/transcriptions";
 
-export async function transcribe(blob: Blob): Promise<string> {
+export interface TranscribeResult {
+  text: string;
+  language: string;
+}
+
+export async function transcribe(blob: Blob): Promise<TranscribeResult> {
   const ctrl = new AbortController();
   const timeout = setTimeout(() => ctrl.abort(), 20000);
   try {
@@ -15,14 +20,17 @@ export async function transcribe(blob: Blob): Promise<string> {
       signal: ctrl.signal,
     });
     if (!res.ok) {
-      if (res.status >= 500) return "";
+      if (res.status >= 500) return { text: "", language: "" };
       throw new Error(`stt ${res.status}`);
     }
     const json = await res.json();
-    return (json.text ?? "").trim();
+    return {
+      text: String(json.text ?? "").trim(),
+      language: String(json.language ?? "").trim().toLowerCase(),
+    };
   } catch (e) {
     console.error("STT error:", e);
-    return "";
+    return { text: "", language: "" };
   } finally {
     clearTimeout(timeout);
   }
