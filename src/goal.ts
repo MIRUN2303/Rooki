@@ -74,6 +74,8 @@ export interface GoalSession {
   asked?: GoalQuestion | null;
   cancelled: boolean;
   series?: GoalSeries;
+  /* when this task (including its series) began - used to prove a fresh download */
+  startedAt?: number;
   /* internal: lets a stop request interrupt an in-flight await */
   cancelWaiters?: Set<() => void>;
 }
@@ -133,6 +135,7 @@ export interface RememberedGoal {
   pending: GoalPending | null;
   asked?: GoalQuestion | null;
   series?: GoalSeries;
+  startedAt?: number;
   status: string;
   ts: number;
 }
@@ -158,6 +161,7 @@ export function rememberGoalState(session: GoalSession, status: string): void {
             taskStart: Math.max(0, (session.series.taskStart ?? 0) - dropped),
           }
         : undefined,
+      startedAt: session.startedAt,
       status,
       ts: Date.now(),
     };
@@ -190,7 +194,7 @@ export function clearGoalState(): void {
 
 /* wording that continues or advances an already-running task */
 const CONTINUE_RE =
-  /\b(?:continue|continuing|resume|keep\s+going|next(?:\s+step)?|then|after\s+that|also|and\s+(?:now|then|also)|go\s+back|back\s+to|again|one\s+more|first\s+one|second\s+one|third\s+one|that\s+one|do\s+it|finish\s+(?:it|the\s+task)|now\s+(?:click|open|type|select|press|scroll|choose|pick|add|fill|go|check|play|search|remove|close))\b/i;
+  /\b(?:continue|continuing|resume|keep\s+going|next(?:\s+step)?|then|after\s+that|also|and\s+(?:now|then|also)|go\s+back|back\s+to|again|one\s+more|first\s+one|second\s+one|third\s+one|that\s+one|do\s+it|download\s+it\s+now|finish\s+(?:it|the\s+task)|now\s+(?:click|open|type|select|press|scroll|choose|pick|add|fill|go|check|play|search|remove|close|download|share|save|send|wait))\b/i;
 
 export function isContinuationText(raw: string): boolean {
   return CONTINUE_RE.test(String(raw ?? ""));
@@ -355,10 +359,12 @@ export function tasksLinked(previous: string, next: string): boolean {
   const n = String(next ?? "").trim();
   if (!p || !n) return false;
   if (TASK_LINK.test(n)) return true;
+  /* result-consuming actions continue from the previous part's output */
+  if (/^(?:download|save|share|send|upload|export|copy|wait|scroll|zoom|play|watch|print|rename|move)\b/i.test(n)) return true;
   /* a follow-up action on the app/page the previous part just opened */
   if (
     /^(?:go\s+to|navigate|visit|search|type|press|click|scroll|play|select|choose|fill|enter|pick|add|watch|find|prompt|ask|tell)\b/i.test(n) &&
-    /^(?:open|launch|start|focus|go\s+to|navigate|visit|browser\s*\.\s*navigate)\b/i.test(p)
+    /^(?:open|launch|start|focus|go\s+to|navigate|visit|browser\s*\.\s*navigate|prompt|ask|tell|type|write|create|search)\b/i.test(p)
   ) {
     return true;
   }
@@ -481,6 +487,9 @@ export function observationContains(obs: GoalObservation, evidence: string): boo
   return hay.includes(needle);
 }
 
+/* tools whose success is proven by their own result, not by a changed screen */
+const NON_SCREEN_TOOL = /^(?:wait|files\.(?:list|search|recent)|whatsapp\.send)$/;
+
 export function observationSignature(obs: GoalObservation): string {
   const els = obs.elements
     .slice(0, 80)
@@ -592,7 +601,7 @@ async function runGoalLoop(
       args: pending.action.args,
       ok: res.ok,
       note: String(res.summary ?? res.error ?? "").slice(0, 220),
-      seen: observationSignature(before) !== observationSignature(after),
+      seen: NON_SCREEN_TOOL.test(pending.action.tool) ? res.ok : observationSignature(before) !== observationSignature(after),
     });
     if (session.cancelled) return { status: "cancelled", summary: "Stopped.", steps: session.history.length };
   }
@@ -625,7 +634,7 @@ async function runGoalLoop(
     const qReason = series ? `part ${series.current + 1}/${series.tasks.length} (${currentTask()}) - ${reason}` : reason;
     return stuck(qReason, status, summary);
   };
-  const perTaskCap = series ? Math.min(maxSteps, 14) : maxSteps;
+  const perTaskCap = series ? Math.min(maxSteps, 16) : maxSteps;
   while (actionCount() < maxSteps) {
     if (session.cancelled) {
       return { status: "cancelled", summary: "Stopped.", steps: session.history.length };
@@ -710,21 +719,57 @@ async function runGoalLoop(
       return stuck(decision.reason || "the step could not be completed");
     }
     if (decision.type === "done") {
-      /* a verified tool result (e.g. whatsapp.send, whose app exposes no UIA text)
-         is real evidence too - not only text visible in the screen read */
-      const lastOk = [...taskHistory].reverse().find((s) => s.ok && s.note);
-      const provenByTool =
-        !!lastOk && observationContains({ activeWindow: "", text: lastOk.note, elements: [] }, decision.evidence);
-      if (!observationContains(obs, decision.evidence) && !provenByTool) {
+      const badClaims = taskHistory.filter((s) => s.tool === "__done_claim__").length;
+      const rejectDone = (note: string, nudge: string): boolean => {
+        if (badClaims >= 2) return false;
         session.history.push({
           tool: "__done_claim__",
           args: { evidence: decision.evidence },
           ok: false,
-          note: "claimed done, but that evidence is not visible on screen",
+          note,
           seen: false,
         });
-        emit("Not done yet - the screen doesn't show that result.");
+        choice = nudge;
+        emit("Not done yet - that result isn't proven.");
+        return true;
+      };
+      const stopForFalseDone = (): Promise<GoalOutcome> => {
+        const reason = "kept claiming done without real proof, so I stopped instead of looping";
+        return series ? taskFailed(reason) : stuck(reason);
+      };
+      /* a verified tool result (files.*, whatsapp.send) is real evidence too -
+         not only text visible in the screen read */
+      const provenByTool = taskHistory.some(
+        (s) =>
+          s.ok &&
+          s.note &&
+          observationContains({ activeWindow: "", text: s.note, elements: [] }, decision.evidence)
+      );
+      if (!observationContains(obs, decision.evidence) && !provenByTool) {
+        const keptGoing = rejectDone(
+          "claimed done, but that evidence is not visible on screen",
+          "That result is not on screen or in any tool result. Check the current screen or use a tool to verify it before returning done."
+        );
+        if (!keptGoing) return stopForFalseDone();
         continue;
+      }
+      /* download claims need a fresh file check after the last click/typing action */
+      if (/\b(?:download|downloaded)\b/i.test(cur)) {
+        const lastScreenIdx = taskHistory.reduce((acc, s, i) => (NON_SCREEN_TOOL.test(s.tool) ? acc : i), -1);
+        const verifiedFile = taskHistory.some(
+          (s, i) =>
+            s.ok &&
+            i > lastScreenIdx &&
+            /^(?:files\.(?:recent|list|search)|whatsapp\.send)$/.test(s.tool)
+        );
+        if (!verifiedFile) {
+          const keptGoing = rejectDone(
+            "claimed download done, but no file check confirmed a new file in Downloads",
+            'The download is not confirmed yet. Call files.recent {path:"~/Downloads", days:1} (or files.list {path:"~/Downloads"}) to check the new file, then return done with its exact path in the summary.'
+          );
+          if (!keptGoing) return stopForFalseDone();
+          continue;
+        }
       }
       if (series) {
         const note = (decision.summary || `Done: ${cur}`).slice(0, 200);
@@ -801,7 +846,7 @@ async function runGoalLoop(
       args: decision.action.args,
       ok: res.ok,
       note: String(res.summary ?? res.error ?? "").slice(0, 220),
-      seen: beforeSig !== observationSignature(after),
+      seen: NON_SCREEN_TOOL.test(decision.action.tool) ? res.ok : beforeSig !== observationSignature(after),
     });
     if (session.cancelled) return stopped();
   }
@@ -827,6 +872,10 @@ const ALLOWED_TOOLS = new Set([
   "app.open",
   "app.focus",
   "browser.navigate",
+  "wait",
+  "files.recent",
+  "files.list",
+  "files.search",
   "whatsapp.send",
   "cursor.move",
   "cursor.click",
@@ -857,24 +906,41 @@ export async function decideGoal(
   choice?: string,
   task?: GoalTaskContext
 ): Promise<GoalDecision> {
-  const sys = `You control a Windows computer to finish one goal, one action per step.
+  const sys = `You control a Windows computer to finish one goal, one action per step. You see the live screen (active window + visible controls/text) and the steps already taken.
+
 Tools:
 - app.open {name}
 - app.focus {name}
 - app.list {}
 - browser.navigate {url, browser?} (browser = chrome|brave|edge|firefox|opera|vivaldi|chromium)
-- whatsapp.send {contact, message?, file?} (send a WhatsApp message / share a file or image with a contact; file can be a path or "downloaded" for the newest downloaded image; omit message and file to open the chat)
+- wait {seconds} (1-15; wait for loading, generating, downloading or a slow screen to update)
+- files.recent {path, days?} (recently modified files newest first; use path "~/Downloads" to see downloaded files)
+- files.list {path} (list a folder; use path "~/Downloads")
+- files.search {query, path?} (find files by name)
+- whatsapp.send {contact, message?, file?} (send a WhatsApp message / share a file or image; pass the exact file path from files.recent/files.list; file "downloaded" only resolves the newest recent file in Downloads; omit message and file to open the chat)
 - cursor.click {name} (visible control text) or {x,y}
 - cursor.move {x,y}
 - cursor.scroll {direction:"up"|"down", amount:1-10}
 - keyboard.type {text}
 - keyboard.press {key} (enter, tab, esc, ctrl+l, ctrl+a, ...)
-Rules: use exact visible control names; never repeat a step that failed or showed no visible change; to open a website use browser.navigate with a full https:// url (or ctrl+l, keyboard.type url, enter); to open an app use app.open with the real app name (fix misheard names like OpenCHAT GPT -> ChatGPT); to send a prompt in a chat app, type the prompt with keyboard.type and then press enter; for WhatsApp messages or sharing a file/image ALWAYS use the whatsapp.send tool once with the contact name, message and/or file (for "the downloaded image" use file:"downloaded" or its full path) - never click through WhatsApp manually with cursor/keyboard; for shopping search the item, pick a product, add to cart, go to checkout, and leave payment/order buttons to the user confirmation gate. If the screen read shows nothing or no active window, do not give up on an opening step: app.open / app.focus / browser.navigate still works. WhatsApp's own screen controls are not exposed to screen.look, so whatsapp.send is verified by its result. If you are unsure, or the task needs a choice only the user can make (which result/product/account/option to pick, missing detail), do NOT guess and do NOT act: return {"ask":"short question for the user","options":["choice 1","choice 2"]} and wait. Only ask when the decision genuinely belongs to the user; never ask about something visible on screen.
-Task series: when the request is split into parts, do ONLY the current part shown below. As soon as the current part's result is visible on the screen, return {"done":true,...} with that visible evidence so the next part starts; do NOT start later parts and do NOT redo completed parts. If the current part continues from the previous part, operate on the current screen state instead of opening things again.
+
+How to work:
+1. Do only the current part. Use the visible controls/text and the previous steps; never redo what is already finished.
+2. Progress/waiting: if the screen shows something in progress ("generating", "creating", "loading", "downloading", a percentage or spinner), NEVER ask the user whether to wait. Call wait {seconds:8} and read the screen again next step. Do not wait more than 3 times in a row without trying the next visible action. Ask the user ONLY for a genuine choice that only they can make (which product/account/option or a missing detail), never about waiting or anything visible on screen.
+3. Downloading from a website/app: click the visible Download/Save button (if buttons only show on hover, move the cursor onto the image first, then click Download). A click is NOT proof of download: call files.recent {path:"~/Downloads", days:1} and confirm a NEW file with a fresh timestamp now exists. Only return done for a download part once that file is confirmed, and put its exact full path in the summary.
+4. Finding a file: use files.recent {path:"~/Downloads", days:1} or files.list {path:"~/Downloads"} - never browse folders with clicks or keys. A successful files.* result is real evidence even though the screen does not change.
+5. Sharing on WhatsApp: call whatsapp.send with the exact file path from files.recent/files.list. Never share a guessed, old or unconfirmed file. Use the contact name the user said; fix only obvious speech-to-text variants of an already-known contact (Umma/Ammar/Ammon/Amar -> Amma when Amma is the contact). Never click through WhatsApp manually.
+6. Websites/apps: to open a site use browser.navigate with a full https:// url (or ctrl+l, type url, enter); to open an app use app.open with the real app name (fix misheard names like OpenCHAT GPT -> ChatGPT); to prompt a chat app type the prompt with keyboard.type and press enter. If the screen read shows nothing or no active window, app.open / app.focus / browser.navigate still work.
+7. Never repeat an action that failed or made no visible change - choose a different action or approach.
+8. Done: return done ONLY when the result is visible on screen or proven by a tool result; copy evidence exactly from visible text or the latest tool result. For files include the exact filename/path in the summary. For shopping, leave payment/order buttons to the user confirmation gate.
+9. If an app/chat part is only to submit a prompt, return done as soon as the prompt is sent even if the result is still generating - the next part waits for it.
+
+Task series: when the request is split into parts, do ONLY the current part shown below. As soon as the current part is performed, return {"done":true,...} with real evidence so the next part starts; do NOT start later parts and do NOT redo completed parts. If this part continues from the previous part, work on the current screen/app state instead of opening things again. Include exact file paths, filenames and contact names in your summary so later parts can reuse them.
+
 Reply with ONE JSON object only:
 {"action":{"tool":"cursor.click","args":{"name":"..."}}}
 or {"ask":"which one should I pick?","options":["option A","option B"]}
-or {"done":true,"summary":"short result","evidence":"exact text currently visible on screen"}
+or {"done":true,"summary":"short result","evidence":"exact text visible on screen or from the tool result"}
 or {"fail":"short reason"}
 When whatsapp.send succeeds, return done with evidence copied from its result (e.g. the contact name or "sent ... on WhatsApp").`;
   const taskBlock = task
@@ -894,7 +960,9 @@ When whatsapp.send succeeds, return done with evidence copied from its result (e
         .join("\n")
     : "";
   const screenBlind = !obs.activeWindow && !obs.text && !obs.elements.length;
-  const user = `Goal: ${goal}\nGoal kind: ${kind}${taskBlock}${choice ? `\nThe user answered: ${choice}` : ""}\n\nCurrent screen:\n${screenBlind ? "screen read unavailable - if the task starts by opening or focusing an app/site, issue that action now." : formatObservation(obs)}\n\nPrevious steps:\n${historyText(history)}\n\nNext JSON:`;
+  const now = new Date();
+  const nowStamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")} ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+  const user = `Goal: ${goal}\nGoal kind: ${kind}\nCurrent time: ${nowStamp}${taskBlock}${choice ? `\nThe user answered: ${choice}` : ""}\n\nCurrent screen:\n${screenBlind ? "screen read unavailable - if the task starts by opening or focusing an app/site, issue that action now." : formatObservation(obs)}\n\nPrevious steps:\n${historyText(history)}\n\nNext JSON:`;
   const raw = await llmJson<RawDecision>(settings, sys, user, {
     purpose: "goal",
     maxTokens: 260,

@@ -747,32 +747,49 @@ function Invoke-PasteText([string]$text) {
   Start-Sleep -Milliseconds 140
   return $true
 }
-function Resolve-WhatsAppFile($rawArg) {
-  $s = "$rawArg".Trim().Trim('"').Trim("'")
-  if (-not $s) { return $null }
+function Test-WhatsAppLatestSpec([string]$raw) {
+  $s = "$raw".Trim().Trim('"').Trim("'")
+  if (-not $s) { return $false }
   $hasPath = ($s -match '[\\/]' -or $s -match '^[A-Za-z]:')
   $looksNamed = ($s -match '\.[A-Za-z0-9]{2,5}$')
+  if ($hasPath -or $looksNamed) { return $false }
   $generic = ($s -match '^(?i)(?:the\s+)?(?:image|photo|picture|file|it)$')
-  $isLatest = (-not $hasPath -and -not $looksNamed) -and ($generic -or $s -match '(?i)\b(?:latest|recent|newest|last|downloaded|shared)\b')
-  if ($isLatest) {
-    $exts = @('.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp')
-    $dirs = @((Join-Path $env:USERPROFILE 'Downloads'), (Join-Path $env:USERPROFILE 'Desktop'), (Join-Path $env:USERPROFILE 'Pictures'))
-    foreach ($freshOnly in @($true, $false)) {
-      foreach ($wantImg in @($true, $false)) {
-        $best = $null; $bestTime = [DateTime]::MinValue
-        foreach ($d in $dirs) {
-          if (-not (Test-Path -LiteralPath $d)) { continue }
-          try {
-            $files = Get-ChildItem -LiteralPath $d -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 0 -and (-not $freshOnly -or $_.LastWriteTime -gt (Get-Date).AddDays(-2)) }
-            foreach ($f in $files) {
-              if ($wantImg -and ($exts -notcontains $f.Extension.ToLower())) { continue }
-              if ($f.LastWriteTime -gt $bestTime) { $bestTime = $f.LastWriteTime; $best = $f }
-            }
-          } catch { }
+  return ($generic -or $s -match '(?i)\b(?:latest|recent|newest|last|downloaded|shared)\b')
+}
+function Resolve-WhatsAppFile($rawArg, $since = $null, $maxAgeMinutes = 360) {
+  $s = "$rawArg".Trim().Trim('"').Trim("'")
+  if (-not $s) { return $null }
+  if (Test-WhatsAppLatestSpec $s) {
+    $dl = Join-Path $env:USERPROFILE 'Downloads'
+    if (-not (Test-Path -LiteralPath $dl)) { return $null }
+    $cutoff = $null
+    if ($null -ne $since -and "$since".Trim() -ne '') {
+      try {
+        $n = [double]("$since".Trim())
+        if (-not [double]::IsNaN($n) -and -not [double]::IsInfinity($n) -and $n -gt 0) {
+          $cutoff = if ($n -gt 1e11) { [DateTimeOffset]::FromUnixTimeMilliseconds([int64]$n).LocalDateTime }
+                    else { [DateTimeOffset]::FromUnixTimeSeconds([int64]$n).LocalDateTime }
         }
-        if ($best) { return $best.FullName }
-      }
+      } catch { $cutoff = $null }
     }
+    if ($null -eq $cutoff) {
+      $mins = 360
+      try {
+        $m = [double]("$maxAgeMinutes")
+        if (-not [double]::IsNaN($m) -and -not [double]::IsInfinity($m) -and $m -gt 0) { $mins = $m }
+      } catch { }
+      $cutoff = (Get-Date).AddMinutes(-$mins)
+    }
+    $skipExt = @('.crdownload', '.tmp', '.part', '.partial')
+    $all = @(Get-ChildItem -LiteralPath $dl -File -ErrorAction SilentlyContinue | Where-Object {
+      $_.Length -gt 0 -and $_.LastWriteTime -ge $cutoff -and ($skipExt -notcontains $_.Extension.ToLower())
+    })
+    if (-not $all.Count) { return $null }
+    $wantImg = ($s -match '(?i)\b(?:image|photo|picture|img|pic)\b')
+    $exts = @('.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp')
+    if ($wantImg) { $all = @($all | Where-Object { $exts -contains $_.Extension.ToLower() }) }
+    $best = $all | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($best) { return $best.FullName }
     return $null
   }
   $p = Resolve-FullPath $s
@@ -1066,14 +1083,20 @@ switch ($tool) {
     Out-J ([ordered]@{ ok = $true; data = [ordered]@{ query = $q; hits = $items; count = $items.Count; roots = $roots; scoped = [bool]$rootArg } })
   }
   "files.recent" {
-    $days = [Math]::Min(30, [Math]::Max(0, [int]$args_.days))
+    $daysRaw = Arg-Int $args_ @('days', 'day')
+    $days = [Math]::Min(30, [Math]::Max(1, $(if ($null -ne $daysRaw) { [int]$daysRaw } else { 1 })))
     $since = (Get-Date).AddDays(-$days)
     $rootArg = Arg-Value $args_ @('path', 'folder', 'dir', 'directory')
     $roots = if ($rootArg) { $rp = Resolve-FullPath $rootArg; if (-not $rp -or -not (Test-Path -LiteralPath $rp)) { Fail "path not found: $rootArg" $false }; @($rp) } else { $SearchRoots }
+    $skipExt = @('.crdownload', '.tmp', '.part', '.partial')
     $hits = foreach ($r in $roots) {
       Get-ChildItem -LiteralPath $r -Recurse -File -ErrorAction SilentlyContinue -Force |
-        Where-Object { $_.FullName -notmatch '\\(node_modules|\.git|\.venv|venv|AppData)\\' -and $_.LastWriteTime -gt $since } |
-        Select-Object -First 60
+        Where-Object {
+          $_.FullName -notmatch '\\(node_modules|\.git|\.venv|venv|AppData)\\' -and
+          $_.LastWriteTime -gt $since -and
+          ($skipExt -notcontains $_.Extension.ToLower())
+        } |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 20
     }
     $items = $hits | Sort-Object LastWriteTime -Descending | Select-Object -First 15 | ForEach-Object { Get-FileEntry $_ }
     Out-J ([ordered]@{ ok = $true; data = [ordered]@{ days = $days; files = @($items) } })
@@ -1397,10 +1420,23 @@ switch ($tool) {
     if (-not $msg) { $msg = $null }
     $fileRaw = Arg-Value $args_ @('file', 'filePath', 'filepath', 'path', 'image', 'attachment', 'photo', 'document')
     if ($fileRaw -is [System.Array]) { $fileRaw = @($fileRaw)[0] }
+    $sinceArg = Arg-Value $args_ @('since', 'after', 'newerThan', 'newerthan', 'modifiedAfter', 'modifiedafter')
+    $maxAgeArg = Arg-Value $args_ @('maxAgeMinutes', 'maxage', 'maxageminutes', 'withinMinutes')
     $file = $null
     if ($null -ne $fileRaw -and "$fileRaw".Trim()) {
-      $file = Resolve-WhatsAppFile "$fileRaw"
-      if (-not $file) { Fail "file not found for WhatsApp share: $fileRaw" $false }
+      $file = Resolve-WhatsAppFile "$fileRaw" $sinceArg $maxAgeArg
+      if (-not $file) {
+        if (Test-WhatsAppLatestSpec "$fileRaw") {
+          $dl = Join-Path $env:USERPROFILE 'Downloads'
+          $newest = $null
+          try {
+            $newest = Get-ChildItem -LiteralPath $dl -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 0 -and $_.Extension -notmatch '^\.(crdownload|tmp|part|partial)$' } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          } catch { }
+          $detail = if ($newest) { "newest existing file is '$($newest.Name)' from $($newest.LastWriteTime.ToString('yyyy-MM-dd HH:mm'))" } else { "the folder has no files" }
+          Fail "no newly downloaded file found in $dl ($detail) - download it first or pass its exact path" $false
+        }
+        Fail "file not found for WhatsApp share: $fileRaw" $false
+      }
     }
     $wa = Get-WhatsAppWindow
     $launchedNow = $false

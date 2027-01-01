@@ -485,7 +485,7 @@ const TOOLS: ToolDef[] = [
   os("files.desktop", "list files and folders on the desktop"),
   os("files.list", "list the contents of any folder on the system; args {path: 'C:\\\\', 'D:\\\\folder', '~'}"),
   os("files.search", "find files or folders by name anywhere; args {query, path?} - path scopes search to a folder, omit to search connected drives"),
-  os("files.recent", "list recently modified files (days back); args {days, path?}"),
+  os("files.recent", "list recently modified files newest first; args {days?: 1-30 (default 1), path?} - use path '~/Downloads' for the Downloads folder"),
   os("files.read", "read any text file or folder on the system; args {path: 'C:\\\\path\\\\file.txt' or folder} - code, config, logs, documents"),
   os("files.open", "open any file or folder with its default app/Explorer; args {path}"),
   os("files.mkdir", "create a folder anywhere; args {path}"),
@@ -493,6 +493,18 @@ const TOOLS: ToolDef[] = [
   os("files.move", "move or rename a file or folder; args {path, destination} (destination can be a new name or full path)"),
   os("files.copy", "copy a file or folder; args {path, destination}"),
   os("files.delete", "delete a file or folder to the Recycle Bin; args {path}", "confirm"),
+  {
+    name: "wait",
+    desc: "wait for a loading, generating, downloading or slow screen to progress; args {seconds: 1-15}",
+    permission: "auto",
+    run: async (args) => {
+      const raw = Number(args.seconds ?? args.secs ?? 5);
+      const seconds = Math.max(1, Math.min(15, Number.isFinite(raw) ? raw : 5));
+      await new Promise((res) => setTimeout(res, seconds * 1000));
+      return { ok: true, summary: `waited ${seconds}s`, verified: true };
+    },
+    render: () => "waited",
+  },
   os("cursor.get", "where the mouse cursor is on screen and screen size"),
   os("cursor.move", "move mouse cursor: args {x?,y?} or {position: top-left|top-center|top-right|middle-left|center|middle-right|bottom-left|bottom-center|bottom-right} or {dx?,dy?}"),
   os("cursor.click", "click mouse cursor: args {x?,y?} or {name: visible control/button text}, {button: left|right, clicks: 1|2}"),
@@ -501,10 +513,10 @@ const TOOLS: ToolDef[] = [
   os("keyboard.type", "type text into the currently focused field or app; args {text}"),
   os("keyboard.press", "press a key or shortcut on the focused app; args {key: 'enter'|'tab'|'esc'|'ctrl+l'|'ctrl+a'|'alt+f4'|...}"),
   os("screen.look", "see the screen: screenshot + active window + visible UI controls with positions; use for what is on screen, reading the screen, finding a button or link before clicking"),
-  os("whatsapp.send", "send a WhatsApp message and/or share a file/image with a contact by name; args {contact, message?, file?} - file can be a full path or 'downloaded'/'latest' for the newest downloaded image; omit message and file to just open the chat"),
+  os("whatsapp.send", "send a WhatsApp message and/or share a file/image with a contact by name; args {contact, message?, file?} - pass an exact file path from files.recent/files.list; 'downloaded'/'latest' resolves only the newest recent file in Downloads; omit message and file to just open the chat"),
   {
     name: "computer.use",
-    desc: "run a multi-step task on the real computer: reads the screen, the AI picks ONE action, runs it, reads the screen again, repeats until the goal is done. Use for anything needing several steps across apps/browser (open chrome and go to a site, search and play a video, fill a form)",
+    desc: "run a multi-step task on the real computer: reads the screen, the AI picks ONE action, runs it, reads the screen again, repeats until the goal is done. Use for anything needing several steps across apps/browser (open chrome and go to a site, search and play a video, generate/download/share a file, fill a form)",
     permission: "auto",
     run: async (args, deps) => {
       const rawGoal = String(args.goal ?? "").trim() || deps.userText.trim();
@@ -542,6 +554,7 @@ const TOOLS: ToolDef[] = [
         asked: resume?.asked ?? null,
         cancelled: false,
         series,
+        startedAt: resume?.startedAt ?? Date.now(),
       };
       if (session.asked && /^(?:cancel|stop|abort|never\s*mind|forget\s+it)\b/i.test(deps.userText.trim())) {
         session.asked = null;
@@ -570,7 +583,21 @@ const TOOLS: ToolDef[] = [
         act: async (action) => {
           const t = toolByName(action.tool);
           if (!t) return { ok: false, error: `unknown tool: ${action.tool}` };
-          const r = await executeTool(t, action.args, deps);
+          const actArgs = { ...action.args };
+          /* "downloaded"/"latest" must mean a file created during this task, not an old one */
+          if (action.tool === "whatsapp.send" && actArgs.since === undefined) {
+            const rawFile = String(actArgs.file ?? actArgs.path ?? actArgs.attachment ?? "").trim();
+            const wantsLatest =
+              !!rawFile &&
+              !/[\\/]/.test(rawFile) &&
+              (/^(?:the\s+)?(?:image|photo|picture|file|it|latest|recent|newest|last|downloaded|shared)$/i.test(rawFile) ||
+                /\b(?:downloaded|latest|recent|newest|shared)\b/i.test(rawFile));
+            if (wantsLatest) {
+              const inTask = (session.series || session.history.length > 0) && !!session.startedAt;
+              actArgs.since = inTask ? session.startedAt : Date.now() - 6 * 60 * 60 * 1000;
+            }
+          }
+          const r = await executeTool(t, actArgs, deps);
           /* let the UI settle before the next screen read */
           await new Promise((res) => setTimeout(res, 700));
           return { ok: r.ok, summary: r.summary, error: r.error };

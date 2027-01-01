@@ -1507,4 +1507,95 @@ const waOut = await gl.runGoal(waSession, {
 });
 assert(waOut.status === "done" && waActs === 1, "whatsapp.send result counts as done evidence when WhatsApp exposes no screen text");
 
+/* ---- ChatGPT prompt -> wait -> download -> verify -> share logic ---- */
+assert(
+  !!tl.toolByName("wait") && tl.CATALOG.includes("wait") && tl.CATALOG.includes("files.recent"),
+  "wait and files.recent tools are registered and advertised"
+);
+const gptTasks = gl.splitTaskSeries("Open ChatGPT and prompt it to create a dense forest natural realism image and download the information");
+assert(
+  gptTasks.length === 3 && gptTasks[0] === "Open ChatGPT" && /^download/i.test(gptTasks[2]),
+  "prompt and download split into separate task-series parts"
+);
+assert(gl.tasksLinked(gptTasks[1], gptTasks[2]), "download part is linked to the prompt part");
+const dlShareTasks = gl.splitTaskSeries("download the file in the download folder and share the same image which you have downloaded to Amma");
+assert(
+  dlShareTasks.length === 2 && /^share/i.test(dlShareTasks[1]) && gl.tasksLinked(dlShareTasks[0], dlShareTasks[1]),
+  "download then share splits and stays linked"
+);
+
+let waitActs = 0;
+const waitOut = await gl.runGoal(
+  { goal: "wait for the image", kind: "computer" as const, history: [], pending: null, cancelled: false },
+  {
+    observe: async () => ({ activeWindow: "Chrome", text: "Generating image 29%", elements: [] }),
+    act: async (a) => {
+      waitActs++;
+      return { ok: true, summary: `waited ${String(a.args.seconds)}s` };
+    },
+    decide: async () =>
+      waitActs < 2
+        ? ({ type: "act" as const, action: { tool: "wait", args: { seconds: 5 } } })
+        : ({ type: "done" as const, summary: "Image ready", evidence: "Generating image" }),
+  }
+);
+assert(waitOut.status === "done" && waitActs === 2, "waiting on an unchanged progress screen does not trip the no-change loop guard");
+
+let fileActs = 0;
+const findDlOut = await gl.runGoal(
+  { goal: "find the downloaded file in the downloads folder", kind: "computer" as const, history: [], pending: null, cancelled: false },
+  {
+    observe: async () => ({ activeWindow: "Chrome", text: "ChatGPT", elements: [] }),
+    act: async () => {
+      fileActs++;
+      return { ok: true, summary: "recent files: C:\\Users\\me\\Downloads\\forest.png (2027-01-01 21:58)" };
+    },
+    decide: async (ctx) =>
+      !ctx.history.some((s) => s.tool === "files.recent")
+        ? ({ type: "act" as const, action: { tool: "files.recent", args: { path: "~/Downloads", days: 1 } } })
+        : ({ type: "done" as const, summary: "Found C:\\Users\\me\\Downloads\\forest.png", evidence: "forest.png" }),
+  }
+);
+assert(findDlOut.status === "done" && fileActs === 1, "files.recent proves a file result without a screen change");
+
+let dlClaimActs = 0;
+const dlClaimOut = await gl.runGoal(
+  { goal: "download the image in the downloads folder", kind: "computer" as const, history: [], pending: null, cancelled: false },
+  {
+    observe: async () => ({ activeWindow: "Chrome", text: "ChatGPT image Download", elements: [] }),
+    act: async (a) => {
+      dlClaimActs++;
+      if (a.tool === "files.recent") return { ok: true, summary: "recent files: C:\\Users\\me\\Downloads\\forest.png (2027-01-01 21:58)" };
+      return { ok: true, summary: "clicked Download" };
+    },
+    decide: async (ctx) => {
+      if (!ctx.history.some((s) => s.tool === "cursor.click")) {
+        return { type: "act" as const, action: { tool: "cursor.click", args: { name: "Download" } } };
+      }
+      if (!ctx.history.some((s) => s.tool === "files.recent")) {
+        if (ctx.choice?.includes("files.recent")) {
+          return { type: "act" as const, action: { tool: "files.recent", args: { path: "~/Downloads", days: 1 } } };
+        }
+        return { type: "done" as const, summary: "Downloaded", evidence: "Download" };
+      }
+      return { type: "done" as const, summary: "Downloaded forest.png", evidence: "forest.png" };
+    },
+  }
+);
+assert(dlClaimOut.status === "done" && dlClaimActs === 2, "download completion requires a fresh file check after the click");
+
+let falseDoneCalls = 0;
+const falseDoneOut = await gl.runGoal(
+  { goal: "do something", kind: "computer" as const, history: [], pending: null, cancelled: false },
+  {
+    observe: async () => ({ activeWindow: "Chrome", text: "New Tab", elements: [] }),
+    act: async () => ({ ok: true }),
+    decide: async () => {
+      falseDoneCalls++;
+      return { type: "done" as const, summary: "Done", evidence: "not visible anywhere" };
+    },
+  }
+);
+assert(falseDoneOut.status === "failed" && falseDoneCalls === 3, "repeated false done claims stop instead of looping forever");
+
 console.log("selfcheck OK");
