@@ -40,6 +40,29 @@ export interface GoalQuestion {
   options: string[];
 }
 
+export interface GoalSeriesDone {
+  task: string;
+  ok: boolean;
+  note: string;
+}
+
+export interface GoalSeries {
+  tasks: string[];
+  current: number;
+  completed: GoalSeriesDone[];
+  /* index into session.history where the current task began */
+  taskStart?: number;
+}
+
+export interface GoalTaskContext {
+  index: number;
+  total: number;
+  text: string;
+  completed: GoalSeriesDone[];
+  remaining: string[];
+  linkedToPrevious: boolean;
+}
+
 export interface GoalSession {
   goal: string;
   kind: GoalKind;
@@ -47,6 +70,7 @@ export interface GoalSession {
   pending: GoalPending | null;
   asked?: GoalQuestion | null;
   cancelled: boolean;
+  series?: GoalSeries;
 }
 
 export type GoalDecision =
@@ -64,6 +88,7 @@ export interface GoalIO {
     obs: GoalObservation;
     history: GoalStep[];
     choice?: string;
+    task?: GoalTaskContext;
   }) => Promise<GoalDecision>;
   onEvent?: (text: string) => void;
   maxSteps?: number;
@@ -89,6 +114,7 @@ export interface RememberedGoal {
   history: GoalStep[];
   pending: GoalPending | null;
   asked?: GoalQuestion | null;
+  series?: GoalSeries;
   status: string;
   ts: number;
 }
@@ -98,12 +124,22 @@ export const GOAL_STATE_TTL = 30 * 60 * 1000;
 
 export function rememberGoalState(session: GoalSession, status: string): void {
   try {
+    const kept = session.history.slice(-16);
+    const dropped = session.history.length - kept.length;
     const snap: RememberedGoal = {
       goal: session.goal,
       kind: session.kind,
-      history: session.history.slice(-16),
+      history: kept,
       pending: session.pending,
       asked: session.asked ?? null,
+      series: session.series
+        ? {
+            tasks: [...session.series.tasks],
+            current: session.series.current,
+            completed: session.series.completed.map((c) => ({ ...c })),
+            taskStart: Math.max(0, (session.series.taskStart ?? 0) - dropped),
+          }
+        : undefined,
       status,
       ts: Date.now(),
     };
@@ -151,7 +187,104 @@ export function goalStateContext(): string {
   const asked = snap.asked
     ? `; waiting for the user's choice: "${snap.asked.question}"${snap.asked.options.length ? ` [${snap.asked.options.join(" | ")}]` : ""}`
     : "";
-  return `Previous computer task: "${snap.goal}" — status: ${snap.status}${snap.history.length ? `; steps done: ${steps.join("; ")}` : ""}${pending}${asked}`;
+  const series =
+    snap.series && snap.series.tasks.length > 1
+      ? `; series part ${Math.min(snap.series.current + 1, snap.series.tasks.length)}/${snap.series.tasks.length}: ${snap.series.tasks[snap.series.current] ?? "all parts done"}`
+      : "";
+  return `Previous computer task: "${snap.goal}" - status: ${snap.status}${series}${snap.history.length ? `; steps done: ${steps.join("; ")}` : ""}${pending}${asked}`;
+}
+
+const ACTION_VERB =
+  "(?:then\\s+)?(?:open|launch|start|close|type|press|click|go|navigate|search|play|watch|write|save|copy|paste|select|scroll|download|upload|send|create|delete|remove|turn|set|wait|drag|fill|choose|pick|add|visit|enter|login|log|check|find|show|locate|book|order|call|message|email|take|move|run|use|make|put)";
+
+/* A series of tasks given in one request ("open chrome and go to youtube,
+   then search X") split into ordered, separately verified steps. */
+export function splitTaskSeries(goal: string): string[] {
+  let s = String(goal ?? "")
+    .trim()
+    .replace(/^(?:please|hey\s+rooki|rooki|ok(?:ay)?)[,\s]+/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!s) return [];
+  const numbered = s
+    .split(/\s*(?:^|\s)\(?\d+[.)]\s+/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+  if (numbered.length >= 2) return numbered.slice(0, 8);
+  const chunks = s
+    .split(/\s*(?:;|\s+and\s+then\b|\s+then\b|\s+after\s+that\b|\s+afterwards?\b|\s+-+\s*next:\s*|\s+and\s+also\b)\s*/i)
+    .map((x) => x.trim())
+    .filter(Boolean);
+  const out: string[] = [];
+  for (const chunk of chunks) {
+    /* split "A and <action verb> B" only when A is a real clause, not a bare verb */
+    const conj = new RegExp(`\\s+and\\s+(?=${ACTION_VERB}\\b)`, "i");
+    let rest = chunk;
+    let guard = 0;
+    while (guard++ < 8) {
+      const m = conj.exec(rest);
+      if (!m) break;
+      const left = rest.slice(0, m.index).trim();
+      if (left.split(/\s+/).length < 2) break;
+      out.push(left);
+      rest = rest.slice(m.index + m[0].length).trim();
+    }
+    if (rest) out.push(rest);
+  }
+  const comma = new RegExp(`,\\s*(?=${ACTION_VERB}\\b)`, "i");
+  const final: string[] = [];
+  for (const p of out) {
+    for (const x of p.split(comma)) {
+      const t = x.trim().replace(/^[,;]\s*|\s*[,;]$/g, "");
+      if (t) final.push(t);
+    }
+  }
+  return final.slice(0, 8);
+}
+
+const TASK_LINK =
+  /\b(?:it|its|that|this|there|them|those|these|same|again|page|site|result|results|tab|window|field|box|button|link|video|song|list|one|option|previous|above)\b/i;
+const LINK_STOP = new Set([
+  "the", "and", "then", "to", "in", "on", "for", "with", "open", "go", "type", "click", "search",
+  "play", "write", "press", "close", "show", "a", "an", "of", "my", "me", "it", "that", "this",
+]);
+
+/* Does task B continue from task A's screen/state (pronoun or shared subject)?
+   Related tasks are wired to the current screen; unrelated ones start fresh. */
+export function tasksLinked(previous: string, next: string): boolean {
+  const p = String(previous ?? "").trim();
+  const n = String(next ?? "").trim();
+  if (!p || !n) return false;
+  if (TASK_LINK.test(n)) return true;
+  /* a follow-up action on the app/page the previous part just opened */
+  if (
+    /^(?:go\s+to|navigate|visit|search|type|press|click|scroll|play|select|choose|fill|enter|pick|add|watch|find)\b/i.test(n) &&
+    /^(?:open|launch|start|focus|go\s+to|navigate|visit|browser\s*\.\s*navigate)\b/i.test(p)
+  ) {
+    return true;
+  }
+  const pt = new Set(norm(p).split(" ").filter((w) => w.length >= 3 && !LINK_STOP.has(w)));
+  return norm(n)
+    .split(" ")
+    .some((w) => w.length >= 3 && !LINK_STOP.has(w) && pt.has(w));
+}
+
+export function initGoalSeries(goal: string): GoalSeries | undefined {
+  const tasks = splitTaskSeries(goal);
+  return tasks.length >= 2 ? { tasks, current: 0, completed: [], taskStart: 0 } : undefined;
+}
+
+export function seriesTaskContext(series: GoalSeries): GoalTaskContext {
+  const index = Math.max(0, Math.min(series.current, series.tasks.length - 1));
+  const prev = series.completed[series.completed.length - 1];
+  return {
+    index,
+    total: series.tasks.length,
+    text: series.tasks[index] ?? "",
+    completed: series.completed.map((c) => ({ ...c })),
+    remaining: series.tasks.slice(index + 1),
+    linkedToPrevious: !!prev && tasksLinked(prev.task, series.tasks[index] ?? ""),
+  };
 }
 
 export function parseGoalCommand(raw: string): { kind: GoalKind; goal: string } | null {
@@ -335,11 +468,30 @@ export async function runGoal(
      decision - bounded so a broken model can never loop forever */
   let decideRetries = 0;
   let stagnant = 0;
-  while (session.history.length < maxSteps) {
+  const series = session.series;
+  let taskStart = series?.taskStart ?? 0;
+  const actionCount = () => session.history.filter((s) => s.tool !== "__done_claim__").length;
+  const currentTask = () => (series ? series.tasks[series.current] ?? session.goal : session.goal);
+  const taskFailed = (reason: string): GoalOutcome => {
+    const part = series ? `part ${series.current + 1}/${series.tasks.length} ("${currentTask()}") ` : "";
+    const done = series?.completed.length
+      ? ` Completed before that: ${series.completed.map((c, i) => `${i + 1}) ${c.task}`).join(", ")}.`
+      : "";
+    return { status: "failed", summary: `${part ? `The task series stopped: ${part}${reason}` : reason}.${done}`, steps: session.history.length };
+  };
+  const perTaskCap = series ? Math.min(maxSteps, 14) : maxSteps;
+  while (actionCount() < maxSteps) {
     if (session.cancelled) {
       return { status: "cancelled", summary: "Stopped.", steps: session.history.length };
     }
-    if (session.history.filter((s) => s.tool !== "__done_claim__").length >= maxSteps) break;
+    const cur = currentTask();
+    const taskHistory = series ? session.history.slice(taskStart) : session.history;
+    if (series) {
+      const taskSteps = taskHistory.filter((s) => s.tool !== "__done_claim__").length;
+      if (taskSteps >= perTaskCap) {
+        return taskFailed(`did not finish after ${taskSteps} steps, so I stopped instead of looping`);
+      }
+    }
     const obs = await io.observe();
     if (!obs.activeWindow && !obs.text && !obs.elements.length) {
       return { status: "failed", summary: "I can't read the screen right now.", steps: session.history.length };
@@ -347,11 +499,12 @@ export async function runGoal(
     if (session.cancelled) return { status: "cancelled", summary: "Stopped.", steps: session.history.length };
 
     const decision = await io.decide({
-      goal: session.goal,
+      goal: cur,
       kind: session.kind,
       obs,
-      history: session.history,
+      history: taskHistory,
       choice,
+      task: series ? seriesTaskContext(series) : undefined,
     });
     choice = undefined; /* only the first decision after the answer sees it */
     if (session.cancelled) return { status: "cancelled", summary: "Stopped.", steps: session.history.length };
@@ -373,6 +526,7 @@ export async function runGoal(
         emit("Re-reading the screen for the AI…");
         continue; /* top of loop observes a fresh screen and asks the AI again */
       }
+      if (series) return taskFailed(decision.reason || "the step could not be completed");
       return {
         status: "failed",
         summary: decision.reason || "The step could not be completed.",
@@ -391,6 +545,28 @@ export async function runGoal(
         emit("Not done yet - the screen doesn't show that result.");
         continue;
       }
+      if (series) {
+        const note = (decision.summary || `Done: ${cur}`).slice(0, 200);
+        series.completed.push({ task: cur, ok: true, note });
+        series.current += 1;
+        decideRetries = 0;
+        stagnant = 0;
+        if (series.current < series.tasks.length) {
+          series.taskStart = session.history.length;
+          taskStart = series.taskStart;
+          const next = series.tasks[series.current];
+          emit(
+            `Done: ${cur}. Next: ${next}${tasksLinked(cur, next) ? " (continuing on the current screen)" : ""}.`
+          );
+          continue;
+        }
+        const doneList = series.completed.map((c, i) => `${i + 1}) ${c.task} - ${c.note}`).join("; ");
+        return {
+          status: "done",
+          summary: `Completed all ${series.completed.length} parts: ${doneList}`,
+          steps: session.history.length,
+        };
+      }
       return {
         status: "done",
         summary: decision.summary || `Done: ${session.goal}`,
@@ -400,12 +576,13 @@ export async function runGoal(
 
     /* a weak model can repeat the same action that changed nothing: nudge it
        once, then stop instead of burning the whole step budget on a loop */
-    const prev = session.history[session.history.length - 1];
+    const prev = taskHistory[taskHistory.length - 1];
     const actSig = decision.action.tool + ":" + JSON.stringify(decision.action.args ?? {});
     const prevSig = prev ? prev.tool + ":" + JSON.stringify(prev.args ?? {}) : "";
     if (prev && !prev.seen && actSig === prevSig) {
       stagnant++;
       if (stagnant >= 2) {
+        if (series) return taskFailed("the last action made no visible change and the AI kept repeating it");
         return {
           status: "failed",
           summary: "The last action made no visible change and the AI kept repeating it, so I stopped.",
@@ -437,6 +614,13 @@ export async function runGoal(
     if (session.cancelled) return { status: "cancelled", summary: "Stopped.", steps: session.history.length };
   }
 
+  if (series) {
+    return {
+      status: "stopped",
+      summary: `Stopped after ${maxSteps} steps while on part ${series.current + 1}/${series.tasks.length} ("${currentTask()}"); ${series.completed.length} part(s) already done.`,
+      steps: session.history.length,
+    };
+  }
   return {
     status: "stopped",
     summary: `Stopped after ${maxSteps} steps without finishing.`,
@@ -477,7 +661,8 @@ export async function decideGoal(
   kind: GoalKind,
   obs: GoalObservation,
   history: GoalStep[],
-  choice?: string
+  choice?: string,
+  task?: GoalTaskContext
 ): Promise<GoalDecision> {
   const sys = `You control a Windows computer to finish one goal, one action per step.
 Tools:
@@ -491,12 +676,29 @@ Tools:
 - keyboard.type {text}
 - keyboard.press {key} (enter, tab, esc, ctrl+l, ctrl+a, ...)
 Rules: use exact visible control names; never repeat a step that failed or showed no visible change; to open a website use browser.navigate with a full https:// url (or ctrl+l, keyboard.type url, enter); for shopping search the item, pick a product, add to cart, go to checkout, and leave payment/order buttons to the user confirmation gate. If you are unsure, or the task needs a choice only the user can make (which result/product/account/option to pick, missing detail), do NOT guess and do NOT act: return {"ask":"short question for the user","options":["choice 1","choice 2"]} and wait. Only ask when the decision genuinely belongs to the user; never ask about something visible on screen.
+Task series: when the request is split into parts, do ONLY the current part shown below. As soon as the current part's result is visible on the screen, return {"done":true,...} with that visible evidence so the next part starts; do NOT start later parts and do NOT redo completed parts. If the current part continues from the previous part, operate on the current screen state instead of opening things again.
 Reply with ONE JSON object only:
 {"action":{"tool":"cursor.click","args":{"name":"..."}}}
 or {"ask":"which one should I pick?","options":["option A","option B"]}
 or {"done":true,"summary":"short result","evidence":"exact text currently visible on screen"}
 or {"fail":"short reason"}`;
-  const user = `Goal: ${goal}\nGoal kind: ${kind}${choice ? `\nThe user answered: ${choice}` : ""}\n\nCurrent screen:\n${formatObservation(obs)}\n\nPrevious steps:\n${historyText(history)}\n\nNext JSON:`;
+  const taskBlock = task
+    ? [
+        `\nThis is part ${task.index + 1} of ${task.total} in a task series. Do ONLY this part now: ${task.text}`,
+        task.completed.length
+          ? `Already done: ${task.completed.map((c, i) => `${i + 1}) ${c.task} -> ${c.note}`).join("; ")}`
+          : "",
+        task.remaining.length ? `Later parts (do NOT start yet): ${task.remaining.join(" | ")}` : "",
+        task.linkedToPrevious
+          ? "This part continues from the previous part on the current screen - wire it to what is already open/filled; never redo completed parts."
+          : task.index > 0
+            ? "The previous parts are finished - start this part cleanly without repeating them."
+            : "",
+      ]
+        .filter(Boolean)
+        .join("\n")
+    : "";
+  const user = `Goal: ${goal}\nGoal kind: ${kind}${taskBlock}${choice ? `\nThe user answered: ${choice}` : ""}\n\nCurrent screen:\n${formatObservation(obs)}\n\nPrevious steps:\n${historyText(history)}\n\nNext JSON:`;
   const raw = await llmJson<RawDecision>(settings, sys, user, {
     purpose: "goal",
     maxTokens: 260,

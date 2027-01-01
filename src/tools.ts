@@ -57,6 +57,7 @@ import {
   isContinuationText,
   recallGoalState,
   rememberGoalState,
+  initGoalSeries,
   drawingStrokes,
   fallbackStrokes,
   type GoalObservation,
@@ -507,13 +508,22 @@ const TOOLS: ToolDef[] = [
           ? rawGoal
           : `${resume.goal} — next: ${rawGoal}`
         : rawGoal;
+      const series = resume?.series
+        ? {
+            tasks: [...resume.series.tasks],
+            current: resume.series.current,
+            completed: resume.series.completed.map((c) => ({ ...c })),
+            taskStart: resume.series.taskStart ?? 0,
+          }
+        : initGoalSeries(goal);
       const session: GoalSession = {
         goal,
         kind: "computer",
-        history: resume ? resume.history.slice(-10) : [],
+        history: resume ? resume.history.slice(-16) : [],
         pending: resume ? resume.pending : null,
         asked: resume?.asked ?? null,
         cancelled: false,
+        series,
       };
       if (session.asked && /^(?:cancel|stop|abort|never\s*mind|forget\s+it)\b/i.test(deps.userText.trim())) {
         session.asked = null;
@@ -547,7 +557,7 @@ const TOOLS: ToolDef[] = [
           await new Promise((res) => setTimeout(res, 700));
           return { ok: r.ok, summary: r.summary, error: r.error };
         },
-        decide: (ctx) => decideGoal(deps.settings, ctx.goal, ctx.kind, ctx.obs, ctx.history, ctx.choice),
+        decide: (ctx) => decideGoal(deps.settings, ctx.goal, ctx.kind, ctx.obs, ctx.history, ctx.choice, ctx.task),
       }, { confirmPending, answer });
       rememberGoalState(session, outcome.status);
       const steps = session.history.filter((s: GoalStep) => s.tool !== "__done_claim__").length;

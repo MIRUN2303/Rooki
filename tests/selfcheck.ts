@@ -703,6 +703,85 @@ assert(
   "repeated no-op step is nudged once and stopped without looping"
 );
 
+/* a series of tasks runs one part at a time: each part is verified done before the next starts */
+const seriesGoal = "open chrome and go to youtube, then search lofi";
+const seriesTasks = gl.splitTaskSeries(seriesGoal);
+assert(
+  seriesTasks.length === 3 && seriesTasks[0] === "open chrome" && seriesTasks[1] === "go to youtube" && seriesTasks[2] === "search lofi",
+  "task series splits into ordered, clean parts"
+);
+assert(gl.tasksLinked("open chrome", "go to youtube"), "follow-up on the opened app is linked to the previous part");
+assert(gl.tasksLinked("open youtube", "search for lofi"), "follow-up action in the same page is linked");
+assert(!gl.tasksLinked("open notepad", "open calculator"), "independent tasks are not linked");
+const seriesSession = {
+  goal: seriesGoal,
+  kind: "computer" as const,
+  history: [] as { tool: string; args: Record<string, unknown>; ok: boolean; note: string; seen: boolean }[],
+  pending: null,
+  cancelled: false,
+  series: gl.initGoalSeries(seriesGoal),
+};
+assert(!!seriesSession.series && seriesSession.series.tasks.length === 3, "series session initialized for compound goal");
+let seriesStage = 0;
+const seriesSeen: { index: number; linked: boolean; completed: number; history: number }[] = [];
+const seriesActions: string[] = [];
+const seriesOut = await gl.runGoal(seriesSession, {
+  observe: async () => {
+    const screens = [
+      { activeWindow: "Desktop", text: "Desktop", elements: [] },
+      { activeWindow: "Chrome", text: "Chrome New Tab", elements: [] },
+      { activeWindow: "Chrome", text: "YouTube home", elements: [] },
+      { activeWindow: "Chrome", text: "YouTube lofi results", elements: [] },
+    ];
+    return screens[Math.min(seriesStage, screens.length - 1)];
+  },
+  act: async (a) => {
+    seriesActions.push(a.tool);
+    seriesStage++;
+    return { ok: true, summary: `did ${a.tool}` };
+  },
+  decide: async (ctx) => {
+    if (!ctx.task) return { type: "fail" as const, reason: "missing task context" };
+    if (seriesSeen[seriesSeen.length - 1]?.index !== ctx.task.index) {
+      seriesSeen.push({
+        index: ctx.task.index,
+        linked: ctx.task.linkedToPrevious,
+        completed: ctx.task.completed.length,
+        history: ctx.history.length,
+      });
+    }
+    if (ctx.task.index === 0) {
+      if (!ctx.history.some((s) => s.tool === "app.open")) {
+        return { type: "act" as const, action: { tool: "app.open", args: { name: "chrome" } } };
+      }
+      return { type: "done" as const, summary: "Chrome is open", evidence: "Chrome New Tab" };
+    }
+    if (ctx.task.index === 1) {
+      if (!ctx.history.some((s) => s.tool === "browser.navigate")) {
+        return { type: "act" as const, action: { tool: "browser.navigate", args: { url: "https://www.youtube.com", browser: "chrome" } } };
+      }
+      return { type: "done" as const, summary: "YouTube is open", evidence: "YouTube home" };
+    }
+    if (!ctx.history.some((s) => s.tool === "keyboard.type")) {
+      return { type: "act" as const, action: { tool: "keyboard.type", args: { text: "lofi" } } };
+    }
+    return { type: "done" as const, summary: "Searched lofi on YouTube", evidence: "YouTube lofi results" };
+  },
+});
+assert(seriesOut.status === "done" && seriesOut.summary.includes("Completed all 3 parts"), "all parts complete and report done");
+assert(
+  seriesSeen.map((s) => s.index).join(",") === "0,1,2" && seriesSeen.map((s) => s.completed).join(",") === "0,1,2",
+  "each part is verified done before the next part begins"
+);
+assert(
+  seriesSeen[1].linked && seriesSeen[2].linked && seriesSeen[1].history === 0 && seriesSeen[2].history === 0,
+  "linked next parts continue on the current screen and start with fresh step history"
+);
+assert(seriesSession.series?.current === 3 && seriesSession.series?.completed.length === 3, "series progress stored on the session");
+gl.rememberGoalState(seriesSession, "done");
+const savedSeries = gl.recallGoalState();
+assert(savedSeries?.series?.tasks.length === 3 && savedSeries.series.current === 3, "remembered task keeps series progress");
+
 assert(gl.isContinuationText("continue"), "continue is a continuation");
 assert(gl.isContinuationText("now click the first result"), "next-step phrasing is a continuation");
 assert(!gl.isContinuationText("open chrome and go to example.com"), "fresh compound command is not a continuation");

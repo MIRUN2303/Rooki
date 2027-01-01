@@ -149,7 +149,9 @@ import {
   decideGoal,
   cancelGoal,
   rememberGoalState,
+  initGoalSeries,
   type GoalSession,
+  type GoalTaskContext,
   type GoalKind,
   type GoalObservation,
   type GoalAction,
@@ -2165,8 +2167,14 @@ export default function App() {
         const r = await executeTool(t, action.args, deps());
         return { ok: r.ok, summary: r.summary, error: r.error };
       },
-      decide: (ctx: { goal: string; kind: GoalKind; obs: GoalObservation; history: GoalStep[]; choice?: string }) =>
-        decideGoal(settings, ctx.goal, ctx.kind, ctx.obs, ctx.history, ctx.choice),
+      decide: (ctx: {
+        goal: string;
+        kind: GoalKind;
+        obs: GoalObservation;
+        history: GoalStep[];
+        choice?: string;
+        task?: GoalTaskContext;
+      }) => decideGoal(settings, ctx.goal, ctx.kind, ctx.obs, ctx.history, ctx.choice, ctx.task),
     };
   };
 
@@ -2328,6 +2336,7 @@ export default function App() {
             history: [],
             pending: null,
             cancelled: false,
+            series: initGoalSeries(goalCmd.goal),
           };
           goalRef.current = session;
           const intro =
