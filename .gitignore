@@ -12,6 +12,10 @@ tools/sona/ffmpeg.exe
 tools/sona/models/*.gguf
 tools/sona/models/*.bin
 tools/models/
+tools/node/
+tools/python/
+tools/uv/
+tools/cache/
 
 .kilo/
 __pycache__/

@@ -7,5 +7,6 @@ rem there is no duplicate-spawn race. Do not re-add services here.
 setlocal
 set ELECTRON_RUN_AS_NODE=
 set ROOKI_DEV=1
+if exist "%~dp0tools\node\node.exe" set "PATH=%~dp0tools\node;%PATH%"
 cd /d "%~dp0"
 start /min "" "%~dp0node_modules\electron\dist\electron.exe" "%~dp0."

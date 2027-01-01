@@ -32,6 +32,11 @@ function getRoot() {
   return ROOT;
 }
 const TOOLS_DIR = path.join(getRoot(), "tools");
+/* portable Node installed by setup.cmd lives in tools/node - make it visible to child services */
+const PORTABLE_NODE = path.join(TOOLS_DIR, "node");
+if (fs.existsSync(path.join(PORTABLE_NODE, "node.exe"))) {
+  process.env.PATH = PORTABLE_NODE + path.delimiter + (process.env.PATH || "");
+}
 const VENV_PY = path.join(TOOLS_DIR, "venv", "Scripts", "python.exe");
 const STT_SERVER = path.join(getRoot(), "stt_server.py");
 const AGENT_SERVER = path.join(TOOLS_DIR, "agent", "server.mjs");

@@ -54,7 +54,25 @@ everything it installs lands in the project folder (see Env 1.1) — **not** C:\
 
 ---
 
-## 3. PROVISION — do this once, in order
+## 3. PROVISION — one-click (recommended)
+
+After cloning into the project folder, double-click **`setup.cmd`** (or run it from a terminal):
+
+```powershell
+setup.cmd
+```
+
+A setup window opens and checks your PC first:
+
+- **Already installed** tools are reused: Node.js 20/22, Python 3.10–3.13, system FFmpeg, existing `node_modules`, Playwright Chromium, `tools\venv`, TinyASR model, desktop shortcut.
+- **Missing** items are listed with what will be downloaded/installed and the approximate size. Nothing runs until you click **Install / Setup**.
+- Everything is provisioned inside the project folder (`tools\node`, `tools\venv`, `tools\models`, `tools\uv`, `tools\cache`). Portable Node/uv are used when the system has none, so no admin rights are needed.
+- At the end it creates the **ROOKI** desktop shortcut (with the ROOKI icon) and offers to launch the app.
+- **Only manual step after setup:** open ROOKI → Settings → connect your **Google Gemini API key** or local model server (Ollama default `http://127.0.0.1:11434`).
+
+Run `setup.cmd -Check` to print the detection report without installing anything.
+
+### 3b. Manual PROVISION (optional / developers)
 
 Pick a home folder on a non-C drive, e.g. `D:\rooki` or `E:\dev\rooki`. Replace
 paths below with your choice.
@@ -94,9 +112,13 @@ and downloads the TinyASR int4 model (~46 MB) into `tools\models\hf`. Fast, idem
 
 ### 3.4 Sanity check the wiring
 ```powershell
+setup.cmd -Check        # should report everything OK
 npx tsc --noEmit        # must print nothing
 npm run selfcheck       # must end with "selfcheck OK"
 ```
+
+### 3.5 Desktop shortcut
+`setup.cmd` creates `ROOKI.lnk` on your Desktop pointing at `start_services.cmd` with `public\rooki.ico`. Re-running setup refreshes it if missing.
 
 ---
 

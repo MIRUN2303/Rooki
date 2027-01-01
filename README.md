@@ -71,21 +71,23 @@ Unlike a plain chatbot, ROOKI lives on your desktop with a real interface: a **r
 
 ## Quick Start (Windows)
 
-> Full fresh-device instructions live in **[SETUP.md](SETUP.md)**. Requirements: Windows 10/11, **Node.js 20/22 LTS**, **Python 3.11/3.12**, ~3 GB free disk.
+> Full fresh-device instructions live in **[SETUP.md](SETUP.md)**. Requirements: Windows 10/11, ~3 GB free disk. Node.js 20/22 and Python 3.11/3.12 are detected if present; if missing, setup installs portable copies inside the project folder.
 
 ```powershell
 # 1. Clone
 git clone https://github.com/MIRUN2303/Rooki.git
 cd Rooki
 
-# 2. Install Node dependencies + browser for agent tools
-npm install
-npx playwright install chromium
+# 2. Run the one-click setup
+setup.cmd
+```
 
-# 3. Provision the local STT venv + TinyASR model (one time)
-powershell -ExecutionPolicy Bypass -File tools\setup.ps1
+`setup.cmd` opens a window listing what is already on your PC and what needs downloading (Node, Electron/Vite packages, Playwright Chromium, FFmpeg, Python venv + TinyASR model), waits for your approval, then installs everything inside the project folder and creates the **ROOKI** desktop shortcut. After setup, open ROOKI and in **Settings** connect either your **Google Gemini API key** or a **local model server** (e.g. Ollama at `http://127.0.0.1:11434`). That is the only manual step.
 
-# 4. Launch the full desktop app
+> CLI-only alternative (no window): `setup.cmd -Check` prints the detection report; `npm install`, `npx playwright install chromium`, and `powershell -ExecutionPolicy Bypass -File tools\setup.ps1` do the same steps manually.
+
+```powershell
+# 3. Launch the full desktop app (or double-click the ROOKI desktop shortcut)
 start_services.cmd
 ```
 
@@ -116,7 +118,9 @@ src/                 React + TypeScript app (App, voice pipeline, scheduler,
 electron/            Desktop shell (main.cjs, preload, floater mini-card)
 stt_server.py        Local TinyASR speech-to-text server
 tools/agent/         Local agent bridge (server.mjs, Playwright paint studio)
-tools/setup.ps1      One-time Python venv + STT model provisioning
+setup.cmd            One-click setup launcher (opens tools/setup_gui.ps1 window)
+tools/setup_gui.ps1  Setup GUI: detects installed tools, asks approval, installs
+tools/setup.ps1      Python venv + STT model provisioning (CLI)
 tests/selfcheck.ts   Automated self-check suite
 SETUP.md             Complete fresh-machine provisioning + gates
 ```
