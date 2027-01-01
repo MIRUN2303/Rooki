@@ -180,7 +180,17 @@ const withGeminiKey = {
   activeProvider: "gemini" as const,
   providers: { ...mem.DEFAULT_SETTINGS.providers, gemini: { key: "test", model: "gemini-3.5-flash-lite" } },
 };
-assert(pv.providerOrder(withGeminiKey).join(",") === "gemini,ollama,groq", "active provider moves first and keeps fallbacks");
+const withGeminiAndOllama = {
+  ...withGeminiKey,
+  providers: {
+    ...withGeminiKey.providers,
+    ollama: { key: "", model: "qwen3.5:2b-q4_K_M", baseUrl: "http://127.0.0.1:11434/v1" },
+  },
+};
+assert(
+  pv.providerOrder(withGeminiAndOllama).join(",") === "gemini",
+  "explicitly selected provider is used alone — no silent Ollama fallback"
+);
 assert(
   pv.providerOrder({ ...mem.DEFAULT_SETTINGS, activeProvider: "nope" as never })[0] === "ollama",
   "invalid active provider falls back to default order"

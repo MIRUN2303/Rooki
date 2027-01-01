@@ -509,8 +509,8 @@ export default function SettingsModal({ open, settings, onChange, onClose, onCle
                 <div className="set-group">
                   <span className="set-group-title">Active model</span>
                   <p className="set-hint">
-                    ROOKI answers with the selected model. If it is unreachable, it falls back to the other
-                    connected models. Keys stay in this browser and never appear in logs.
+                    ROOKI answers only with the selected model — it never silently switches to another
+                    provider. Keys stay in this browser and never appear in logs.
                   </p>
                   <label className="set-field">
                     <span>Active model</span>

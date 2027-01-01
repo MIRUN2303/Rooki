@@ -89,8 +89,11 @@ export function activeProviderId(s: Settings): ProviderId | undefined {
   return PROVIDER_ORDER.find((id) => providerConfigured(s, id));
 }
 
-/* selected model first, then the rest as fallbacks */
+/* an explicit pick in Settings is exclusive — never silently fall back to
+   another provider (e.g. local Ollama) behind the user's back */
 export function providerOrder(s: Settings): ProviderId[] {
+  const picked = s.activeProvider;
+  if (picked && PROVIDER_ORDER.includes(picked) && providerConfigured(s, picked)) return [picked];
   const active = activeProviderId(s);
   if (!active) return PROVIDER_ORDER;
   return [active, ...PROVIDER_ORDER.filter((id) => id !== active)];
@@ -467,8 +470,13 @@ async function geminiChat(
     trace({ purpose: opts.purpose ?? "chat", ...reqSummary, model, in: estTokens(system + user), out: 0, ms: Math.round(performance.now() - t0), status: "HTTP 200", error: err.message });
     return { ok: false, err };
   }
-  const candidates = (data as { candidates?: { content?: { parts?: { text?: unknown }[] } }[] }).candidates;
-  const text = candidates?.[0]?.content?.parts?.map((p) => p.text).filter((t): t is string => typeof t === "string").join("");
+  const candidates = (data as { candidates?: { content?: { parts?: { text?: unknown; thought?: unknown }[] } }[] }).candidates;
+  /* never speak thought summaries — only the actual answer parts */
+  const text = candidates?.[0]?.content?.parts
+    ?.filter((p) => p.thought !== true)
+    .map((p) => p.text)
+    .filter((t): t is string => typeof t === "string")
+    .join("");
   if (!text || !text.trim()) {
     const err: LlmError = { type: "empty_response", provider: id, message: "Model replied without usable content" };
     trace({ purpose: opts.purpose ?? "chat", ...reqSummary, model, in: estTokens(system + user), out: 0, ms: Math.round(performance.now() - t0), status: "HTTP 200", error: err.message });
