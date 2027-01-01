@@ -402,9 +402,12 @@ export function setOutputDeviceId(deviceId: string | null) {
 
 const PIPER_URL = "http://127.0.0.1:8767";
 const PIPER_VOICE = "en_US-hfc_female-medium";
+const SYSTEM_VOICE = "system";
 
-export function setTtsVoice(_voice: string) {
-  // Piper serves one fixed voice; kept for compatibility
+let ttsVoice = PIPER_VOICE;
+
+export function setTtsVoice(voice: string) {
+  ttsVoice = voice.trim() || PIPER_VOICE;
 }
 
 export function setTtsSpeed(_speed: number) {
@@ -413,6 +416,7 @@ export function setTtsSpeed(_speed: number) {
 
 function piperEligible(lang: ReplyLang, text: string): boolean {
   return (
+    ttsVoice !== SYSTEM_VOICE &&
     lang === "en" &&
     !/[\u0B80-\u0BFF\u4e00-\u9fa5]/.test(text) &&
     typeof window !== "undefined" &&
@@ -427,11 +431,12 @@ function piperEligible(lang: ReplyLang, text: string): boolean {
 export function getTtsStatus(): { ready: boolean; voice: string; speed: number; device: string } {
   const hasPiper = typeof window !== "undefined" && !!(window as unknown as { location?: unknown }).location;
   const hasTTS = typeof window !== "undefined" && "speechSynthesis" in window;
+  const usePiper = hasPiper && ttsVoice !== SYSTEM_VOICE;
   return {
-    ready: hasPiper || hasTTS,
-    voice: hasPiper ? PIPER_VOICE : "system",
+    ready: usePiper || hasTTS,
+    voice: usePiper ? ttsVoice : "system",
     speed: 1.0,
-    device: hasPiper ? "piper-onnx" : "web-speech-api",
+    device: usePiper ? "piper-onnx" : "web-speech-api",
   };
 }
 
@@ -593,7 +598,7 @@ async function startPiperSpeak(
     const res = await fetch(`${PIPER_URL}/v1/audio/speech`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ input: text, speed: rate }),
+      body: JSON.stringify({ input: text, voice: ttsVoice, speed: rate }),
       signal: ctrl.signal,
     });
     if (!res.ok) throw new Error(`tts ${res.status}`);

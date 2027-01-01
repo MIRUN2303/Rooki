@@ -1,4 +1,4 @@
-"""Local STT server - official TinyASR with English + Tamil/Indic auto detection."""
+"""Local STT server - official TinyASR, English-only for now (Indic code kept behind flag)."""
 
 import logging
 import os
@@ -73,6 +73,9 @@ INDIC_LANGUAGES = ("ta", "te", "kn", "ml")
 ENGLISH_LANGUAGES = ("en", "es", "it", "pt")
 MODEL_LABEL = f"tinyasr/{INDIC_PACK}+{ENGLISH_PACK}"
 LANGUAGE = os.environ.get("TINYASR_LANG", "auto").strip().lower() or "auto"
+# shortcut: English-only STT while Indic output is noisy on short English answers;
+# set ROOKI_STT_ENGLISH_ONLY=0 to re-enable Indic auto detection.
+ENGLISH_ONLY = os.environ.get("ROOKI_STT_ENGLISH_ONLY", "1").strip() != "0"
 THREADS = max(1, min(4, os.cpu_count() or 1))
 INDIC_CHAR_RE = re.compile(r"[\u0B80-\u0BFF\u0C00-\u0C7F\u0C80-\u0CFF\u0D00-\u0D7F]")
 
@@ -163,8 +166,8 @@ async def health():
         "ready": ok,
         "stage": STAGE,
         "model": MODEL_LABEL,
-        "mode": LANGUAGE,
-        "languages": list(INDIC_LANGUAGES) + list(ENGLISH_LANGUAGES),
+        "mode": "en" if ENGLISH_ONLY else LANGUAGE,
+        "languages": ["en"] if ENGLISH_ONLY else list(INDIC_LANGUAGES) + list(ENGLISH_LANGUAGES),
         "threads": THREADS,
     }
     return JSONResponse(body, status_code=200 if ok else 503)
@@ -227,6 +230,10 @@ def _run_model(model, wav_path: str, language, fallback_lang: str) -> tuple[str,
 
 
 def transcribe_auto(wav_path: str) -> tuple[str, str]:
+    if ENGLISH_ONLY:
+        english_text, english_lang = _run_model(english_model, wav_path, "en", "en")
+        return english_text, (english_lang or "en") if english_text else ""
+
     indic_text, indic_lang = _run_model(indic_model, wav_path, list(INDIC_LANGUAGES), "")
     if len(INDIC_CHAR_RE.findall(indic_text)) >= 2:
         return indic_text, indic_lang or "ta"
@@ -275,9 +282,10 @@ async def transcribe(
                 status_code=503,
             )
 
-        lang_req = (language or LANGUAGE or "auto").strip().lower() or "auto"
-        if lang_req != "auto" and lang_req not in INDIC_LANGUAGES and lang_req not in ENGLISH_LANGUAGES:
-            supported = ", ".join(("auto",) + INDIC_LANGUAGES + ENGLISH_LANGUAGES)
+        lang_req = (language or ("en" if ENGLISH_ONLY else LANGUAGE) or "auto").strip().lower() or "auto"
+        allowed = ("en",) if ENGLISH_ONLY else tuple(INDIC_LANGUAGES) + tuple(ENGLISH_LANGUAGES)
+        if lang_req != "auto" and lang_req not in allowed:
+            supported = ", ".join(("auto",) + allowed)
             return JSONResponse(
                 {"text": "", "language": "", "error": f"Unsupported language {lang_req!r}; supported: {supported}"},
                 status_code=400,

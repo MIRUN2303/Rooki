@@ -166,8 +166,8 @@ function Build-Plan {
     $items += @{
         id = "stt"; name = "Voice stack (TinyASR + Piper TTS + models)"
         status = if ($venv -and $model) { "Installed" } elseif ($venv) { "Packages OK, model missing" } else { "Not installed" }
-        plan = if ($venv -and $model) { "Use existing" } else { "Install packages + download models (~300 MB)" }
-        need = (-not ($venv -and $model)); size = 300
+        plan = if ($venv -and $model) { "Use existing" } else { "Install packages + download models (~550 MB)" }
+        need = (-not ($venv -and $model)); size = 550
     }
     $items += @{
         id = "shortcut"; name = "Desktop shortcut (ROOKI.lnk)"

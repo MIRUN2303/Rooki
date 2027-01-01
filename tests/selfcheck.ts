@@ -1602,10 +1602,27 @@ assert(falseDoneOut.status === "failed" && falseDoneCalls === 3, "repeated false
 const lg = await import("../src/loopGuard");
 const engMod = await import("../src/engine");
 
-assert(engMod.detectLang("வணக்கம் ரூக்கி") === "ta", "Tamil script detected as reply language");
+assert(engMod.detectLang("வணக்கம் ரூக்கி") === "en", "English-only mode replies in English even for Tamil script");
 assert(engMod.detectLang("Open Google Maps", "ta") === "en", "English text stays English even if STT hint says ta");
-assert(engMod.detectLang("你好") === "zh", "Chinese script still detected");
+assert(engMod.detectLang("你好") === "en", "English-only mode replies in English even for Chinese script");
 assert(engMod.langName("ta").includes("Tamil"), "Tamil reply language name");
+
+/* deterministic trivia grading: spoken answers must map to the right option */
+const bones = ["150", "206", "300", "350"];
+const gems = ["Gold", "Iron", "Diamond", "Quartz"];
+const gases = ["Oxygen", "Nitrogen", "Carbon Dioxide", "Hydrogen"];
+assert(ix.parseTriviaAnswer("Option C, I am damn sure about it.", gems) === 2, "option C maps to index 2");
+assert(ix.parseTriviaAnswer("It is A, I am damn sure about it", ["Au", "Ag", "Fe", "Pt"]) === 0, "it is A maps to index 0");
+assert(ix.parseTriviaAnswer("B, 206 it is", bones) === 1, "letter + value maps to option B");
+assert(ix.parseTriviaAnswer("2.6 ideas", bones) === 1, "STT '2.6 ideas' fuzzy-matches 206 (option B)");
+assert(ix.parseTriviaAnswer("two hundred and six", bones) === 1, "spoken number maps to 206 (option B)");
+assert(ix.parseTriviaAnswer("diamond", gems) === 2, "option text maps to Diamond");
+assert(ix.parseTriviaAnswer("It is a diamond", gems) === 2, "article 'a' before an option word is not option A");
+assert(ix.parseTriviaAnswer("see", gems) === 2, "homophone 'see' maps to C");
+assert(ix.parseTriviaAnswer("carbon dioxide", gases) === 2, "multi-word option text matches");
+assert(ix.parseTriviaAnswer("I am damn sure about it", gems) === null, "no clear option returns null instead of a wrong guess");
+assert(ix.isTriviaStop("Okay, stop the game, it's boring") === true, "stop/boring ends trivia");
+assert(ix.isTriviaStop("Option B") === false, "plain answer is not a stop");
 
 const guard = new lg.LoopGuard({ isPollingTool: lg.isPollingToolName });
 assert(!guard.checkCall("cursor.click", { name: "Next" }).blocked, "first call allowed");

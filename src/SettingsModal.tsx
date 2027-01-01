@@ -21,7 +21,28 @@ import {
   setInputDeviceId,
   setOutputDeviceId,
   getInputDeviceId,
+  setTtsVoice,
+  speak,
 } from "./voice";
+
+interface TtsVoiceOption {
+  id: string;
+  label: string;
+  description: string;
+  installed: boolean;
+}
+
+const FALLBACK_VOICES: TtsVoiceOption[] = [
+  { id: "en_US-hfc_female-medium", label: "HFC Female", description: "US female · warm and natural", installed: true },
+  { id: "en_US-amy-medium", label: "Amy", description: "US female · bright and upbeat", installed: true },
+  { id: "en_US-lessac-medium", label: "Lessac", description: "US female · clear narrator", installed: true },
+  { id: "en_GB-alba-medium", label: "Alba", description: "Scottish female · soft accent", installed: true },
+  { id: "en_US-ryan-high", label: "Ryan", description: "US male · deep, high quality", installed: true },
+  { id: "en_US-hfc_male-medium", label: "HFC Male", description: "US male · warm and natural", installed: true },
+  { id: "en_US-joe-medium", label: "Joe", description: "US male · casual", installed: true },
+  { id: "en_GB-alan-medium", label: "Alan", description: "UK male · calm British", installed: true },
+];
+const DEFAULT_TTS_VOICE = "en_US-hfc_female-medium";
 import {
   formatLocationFull,
   getLocationSnapshot,
@@ -77,6 +98,8 @@ export default function SettingsModal({ open, settings, onChange, onClose, onCle
   const [locSnap, setLocSnap] = useState<LocationSnapshot>(() => getLocationSnapshot());
   const [locPerm, setLocPerm] = useState<LocationPermission>(() => getLocationSnapshot().permission);
   const [locBusy, setLocBusy] = useState(false);
+  const [voices, setVoices] = useState<TtsVoiceOption[]>(FALLBACK_VOICES);
+  const [voiceServer, setVoiceServer] = useState<"checking" | "online" | "offline">("checking");
   const isDesktop = typeof window !== "undefined" && !!window.rookiDesktop;
   const sections: { id: SettingsSection; label: string; sub: string }[] = [
     { id: "general", label: "General", sub: "Name & memory" },
@@ -101,6 +124,27 @@ export default function SettingsModal({ open, settings, onChange, onClose, onCle
     navigator.mediaDevices.addEventListener("devicechange", refreshDevices);
     return () => navigator.mediaDevices.removeEventListener("devicechange", refreshDevices);
   }, [open, refreshDevices]);
+
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    setVoiceServer("checking");
+    fetch("http://127.0.0.1:8767/v1/voices")
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`tts ${r.status}`))))
+      .then((j: { voices?: TtsVoiceOption[] }) => {
+        if (!alive) return;
+        if (Array.isArray(j.voices) && j.voices.length) setVoices(j.voices);
+        setVoiceServer("online");
+      })
+      .catch(() => {
+        if (!alive) return;
+        setVoices(FALLBACK_VOICES);
+        setVoiceServer("offline");
+      });
+    return () => {
+      alive = false;
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -285,6 +329,7 @@ export default function SettingsModal({ open, settings, onChange, onClose, onCle
             )}
 
             {section === "audio" && (
+              <>
               <div className="set-group">
                 <span className="set-group-title">Audio devices</span>
                 <label className="set-field">
@@ -328,6 +373,59 @@ export default function SettingsModal({ open, settings, onChange, onClose, onCle
                   <p className="set-hint">Output device selection isn't supported by this browser.</p>
                 )}
               </div>
+
+              <div className="set-group">
+                <span className="set-group-title">Voice</span>
+                <label className="set-field">
+                  <span>ROOKI voice</span>
+                  <select
+                    value={settings.ttsVoice || DEFAULT_TTS_VOICE}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      onChange({ ...settings, ttsVoice: v });
+                      setTtsVoice(v);
+                    }}
+                  >
+                    {!voices.some((v) => v.id === (settings.ttsVoice || DEFAULT_TTS_VOICE)) && (
+                      <option value={settings.ttsVoice || DEFAULT_TTS_VOICE}>
+                        {settings.ttsVoice || DEFAULT_TTS_VOICE}
+                      </option>
+                    )}
+                    {voices.map((v) => (
+                      <option key={v.id} value={v.id} disabled={!v.installed}>
+                        {v.label} — {v.description}{v.installed ? "" : " (not installed)"}
+                      </option>
+                    ))}
+                    <option value="system">System voice — browser Web Speech fallback</option>
+                  </select>
+                </label>
+                <div className="set-row">
+                  <span>
+                    Preview
+                    <small>
+                      {voiceServer === "checking"
+                        ? "Checking local voice server…"
+                        : voiceServer === "online"
+                          ? "Local Piper voices — instant, offline, no API keys."
+                          : "Voice server offline — voices play after it starts."}
+                    </small>
+                  </span>
+                  <button
+                    className="set-btn"
+                    onClick={() => {
+                      const v = settings.ttsVoice || DEFAULT_TTS_VOICE;
+                      setTtsVoice(v);
+                      speak("Hey, I'm ROOKI. This is how I sound like your friend.", "en");
+                    }}
+                  >
+                    Test voice
+                  </button>
+                </div>
+                <p className="set-hint">
+                  English voices only for now. Male picks: Ryan, HFC Male, Joe or Alan. Loading screen and replies use the selected voice.
+                </p>
+              </div>
+              </>
             )}
 
             {section === "location" && (

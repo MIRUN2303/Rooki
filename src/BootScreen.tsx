@@ -4,6 +4,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { INTRO_GLYPH_SVG } from "./introGlyph";
+import { speak, stopSpeaking } from "./voice";
 
 type CheckState = "pending" | "running" | "ok" | "error" | "degraded";
 export interface Check {
@@ -100,40 +101,31 @@ async function probeSTT(): Promise<{ up: boolean; stage: string }> {
   }
 }
 
-/* Boot voice — NEW reliable method: a pre-rendered offline WAV played through
-   an <audio> element (no flaky Web Speech, no 100MB model, instant + offline).
-   Falls back to native speech only if the asset is somehow missing. */
+/* Boot voice — speaks through the selected Piper voice (same voice as replies).
+   Waits briefly for the local TTS server while it warms; falls back to Web
+   Speech via voice.ts if Piper is unavailable. */
 function playBootVoice(): () => void {
   let stopped = false;
-  const audio = new Audio("/boot-greeting.wav");
-  audio.volume = 1;
-  audio.preload = "auto";
-  const fallback = () => {
-    if (stopped) return;
-    stopped = true;
-    try {
-      const s = window.speechSynthesis;
-      if (s) {
-        s.cancel();
-        s.speak(new SpeechSynthesisUtterance("Rooki systems initializing."));
+  const line = "Rooki's waking up. Hang tight.";
+  void (async () => {
+    const deadline = Date.now() + 2500;
+    while (!stopped && Date.now() < deadline) {
+      try {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 800);
+        const r = await fetch("http://127.0.0.1:8767/health", { signal: ctrl.signal });
+        clearTimeout(t);
+        if (r.ok) break;
+      } catch {
+        /* TTS server still warming */
       }
-    } catch {
-      /* no voice available */
+      await new Promise((res) => setTimeout(res, 250));
     }
-  };
-  audio.onerror = fallback;
-  const p = audio.play();
-  if (p && typeof (p as Promise<void>).catch === "function") {
-    (p as Promise<void>).catch(() => fallback());
-  }
+    if (!stopped) speak(line, "en");
+  })();
   return () => {
     stopped = true;
-    try {
-      audio.pause();
-      audio.currentTime = 0;
-    } catch {
-      /* ignore */
-    }
+    stopSpeaking();
   };
 }
 

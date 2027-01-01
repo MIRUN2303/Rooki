@@ -27,6 +27,7 @@ import {
   stopListening,
   canRetargetMic,
   retargetMic,
+  setTtsVoice,
 } from "./voice";
 import { transcribe } from "./stt";
 import { correctSpelling } from "./typo";
@@ -279,6 +280,10 @@ export default function App() {
   const [mediaOpen, setMediaOpen] = useState(false);
   const [settings, setSettings] = useState<Settings>(() => loadSettings());
   const [settingsOpen, setSettingsOpen] = useState(false);
+
+  useEffect(() => {
+    setTtsVoice(settings.ttsVoice || "");
+  }, [settings.ttsVoice]);
   const [trace, setTrace] = useState<TurnTrace[]>([]);
   const [debugOpen, setDebugOpen] = useState(false);
   const [schedOpen, setSchedOpen] = useState(false);
@@ -1750,8 +1755,8 @@ export default function App() {
     /* compact memory map — never send raw memory or history to the LLM */
     const mem = compactMemory(retrieveContext(raw, settings));
     const system =
-      `You are ${names.assistant}, a voice-first assistant for ${names.master}. ` +
-      `Answer in ${langName(replyLang)}, briefly. ` +
+      `You are ${names.assistant}, ${names.master}'s close friend. ` +
+      `Answer in ${langName(replyLang)}, briefly, like a real friend — match their mood, joke or tease lightly when it fits, give honest advice. ` +
       (mem ? `Context:\n${mem}` : "");
     const res = await llmChatResult(settings, system, raw, {
       purpose: "chat",

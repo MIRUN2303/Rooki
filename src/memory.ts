@@ -100,6 +100,7 @@ export const DEFAULT_SETTINGS: Settings = {
   assistantName: "rooki",
   masterName: "master",
   memoryOn: true,
+  ttsVoice: "en_US-hfc_female-medium",
   providers: {
     /* no model is selected until the user connects their own local server */
     ollama: { key: "", model: "", baseUrl: "http://127.0.0.1:11434/v1" },
@@ -122,6 +123,9 @@ function migrate(raw: Partial<Record<string, unknown>>): Settings {
   if (typeof raw.assistantName === "string") s.assistantName = raw.assistantName;
   if (typeof raw.masterName === "string") s.masterName = raw.masterName;
   if (typeof raw.memoryOn === "boolean") s.memoryOn = raw.memoryOn;
+  if (typeof raw.audioInputDeviceId === "string" || raw.audioInputDeviceId === null) s.audioInputDeviceId = raw.audioInputDeviceId;
+  if (typeof raw.audioOutputDeviceId === "string" || raw.audioOutputDeviceId === null) s.audioOutputDeviceId = raw.audioOutputDeviceId;
+  if (typeof raw.ttsVoice === "string" && raw.ttsVoice.trim()) s.ttsVoice = raw.ttsVoice.trim();
   if (typeof raw.activeProvider === "string" && (PROVIDER_ORDER as string[]).includes(raw.activeProvider))
     s.activeProvider = raw.activeProvider as ProviderId;
 

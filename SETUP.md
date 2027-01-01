@@ -22,12 +22,14 @@ electron/main.cjs   Desktop shell. With ROOKI_DEV=1 it ITSELF spawns and owns:
                       · agent bridge  → http://127.0.0.1:8766   (tools/agent/server.mjs,
                                                                  whitelisted PowerShell)
                       · STT server    → http://127.0.0.1:8765   (stt_server.py,
-                                                                 FastAPI + TinyASR 0.3.0, English +
-                                                                 Tamil/Telugu/Kannada/Malayalam auto,
-                                                                 models in tools/models/tinyasr)
+                                                                 FastAPI + TinyASR 0.3.0, English-only
+                                                                 for now (Tamil packs kept behind
+                                                                 ROOKI_STT_ENGLISH_ONLY=0), models in
+                                                                 tools/models/tinyasr)
                       - TTS server -> http://127.0.0.1:8767   (tts_server.py,
-                                                                 FastAPI + Piper ONNX, English voice
-                                                                 en_US-hfc_female-medium, voice in
+                                                                 FastAPI + Piper ONNX, 8 English
+                                                                 voices switchable in Settings ->
+                                                                 Audio -> Voice, voices in
                                                                  tools/models/piper)
                     Also: tray icon, floating mini-mode window, IPC.
 stt_server.py       Voice input server (TinyASR). Model + venv live in tools/.
@@ -51,8 +53,8 @@ Port contract (do not change): `5173` UI, `8765` STT, `8766` agent, `8767` TTS.
 | Node.js | **20.x LTS or 22 LTS** (`node -v`) | Vite 6, Electron 28, Playwright |
 | Python **3.12 or 3.13** (`python --version`) | — | `tools/setup.ps1` venv |
 
-Free disk ~ **3 GB** (npm + Electron ~0.7 GB + tinyasr/piper runtime ~0.35 GB +
-TinyASR models ~77 MB + Piper voice ~63 MB + Playwright Chromium). First run
+Free disk ~ **4 GB** (npm + Electron ~0.7 GB + tinyasr/piper runtime ~0.35 GB +
+TinyASR models ~77 MB + 8 Piper voices ~500 MB + Playwright Chromium). First run
 downloads it all; everything it installs lands in the project folder
 (see Env 1.1) - **not** C:\.
 
@@ -116,8 +118,10 @@ powershell -ExecutionPolicy Bypass -File tools\setup.ps1
 ```
 This creates `tools\venv` (Python 3.12/3.13), installs `tinyasr==0.3.0 fastapi uvicorn soundfile python-multipart piper-tts`,
 downloads/verifies the English + Tamil/Telugu/Kannada/Malayalam TinyASR packs and VAD/detector
-(~77 MB) into `tools\models\tinyasr`, and the Piper English voice `en_US-hfc_female-medium`
-(~63 MB) into `tools\models\piper`. Fast, idempotent: safe to re-run.
+(~77 MB) into `tools\models\tinyasr`, and 8 Piper English voices (4 female + 4 male, ~500 MB)
+into `tools\models\piper`. STT is English-only for now; pick the reply voice in
+Settings -> Audio -> Voice (or `system` for the browser Web Speech fallback).
+Fast, idempotent: safe to re-run.
 
 ### 3.4 Sanity check the wiring
 ```powershell
@@ -190,6 +194,6 @@ child services on exit.
 | Electron window stays dark / blank, relaunches | Vite was still starting; it retries every 700 ms. Give it 30s. |
 | "stt warming" never resolves | Re-run `tools\setup.ps1`; confirm `tools\venv\Scripts\python.exe` is Python 3.12+ and `tools\models\tinyasr` has the verified `.gz` model files. |
 | Port 8765/8766/8767 already listening | A stale run owns it; STT/TTS self-reuse :8765/:8767. Kill the extra node/python and relaunch. |
-| Voice sounds robotic / old Web Speech voice | TTS server (:8767) not loaded - run `tools\setup.ps1`, check `http://127.0.0.1:8767/health`; voice falls back to Web Speech until ready. |
+| Voice sounds robotic / old Web Speech voice | Check Settings -> Audio -> Voice (pick a Piper voice, not `system`), make sure TTS server (:8767) is loaded - run `tools\setup.ps1`, check `http://127.0.0.1:8767/health`; voice falls back to Web Speech until ready. |
 | `python` not recognized in setup.ps1 | Install Python 3.12 and re-open the terminal; or run `py -3.12` equivalents manually. |
 | Voice hears nothing | Check microphone permission in Windows + that :8765 answers (Section 4). |

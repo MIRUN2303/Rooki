@@ -19,6 +19,8 @@ export interface Settings {
   activeProvider?: ProviderId;
   audioInputDeviceId?: string | null;
   audioOutputDeviceId?: string | null;
+  /* Piper voice id, or "system" for Web Speech */
+  ttsVoice?: string;
 }
 
 export interface ProviderInfo {
