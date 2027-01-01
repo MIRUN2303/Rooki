@@ -106,6 +106,7 @@ import {
   type ToolDeps,
 } from "./tools";
 import BootScreen from "./BootScreen";
+import BootGreetingPopup, { type BootGreetingPopupData } from "./BootGreetingPopup";
 import SchedulerPanel, { SchedulerToasts } from "./SchedulerPanel";
 import { startScheduler, listTasks, getTask, onNotification, followTaskTick } from "./scheduler";
 import type { FollowWatch } from "./scheduler";
@@ -241,6 +242,11 @@ export default function App() {
 
   const [phase, setPhase] = useState<VoiceState>("idle");
   const [speakOn, setSpeakOn] = useState(true);
+  const [bootStage, setBootStage] = useState<"greeting" | "live">("greeting");
+  const [bootPopup, setBootPopup] = useState<BootGreetingPopupData | null>(null);
+  const bootClosedRef = useRef(false);
+  const bootAutoCloseRef = useRef<number | null>(null);
+  const bootPollRef = useRef<number | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [researchOpen, setResearchOpen] = useState(false);
@@ -548,7 +554,7 @@ export default function App() {
 
   /* daily briefing — first login of day only */
   useEffect(() => {
-    if (!booted) return;
+    if (!booted || bootStage !== "live") return;
     if (!isFirstLoginToday()) return;
 
     const loadBriefing = async () => {
@@ -570,7 +576,8 @@ export default function App() {
     };
 
     loadBriefing();
-  }, [booted]);
+    /* eslint-disable-next-line react-hooks/exhaustive-deps */
+  }, [booted, bootStage]);
 
   /* start locating immediately while the boot screen is still running; the
      main app never waits for it, the greeting just uses whatever is ready */
@@ -585,6 +592,34 @@ export default function App() {
     if (!booted) return;
     return startLocationUpdates(5 * 60 * 1000);
   }, [booted]);
+
+  /* close the welcome popup: cut speech, mount the layout, then listening kicks
+     in (the auto-mic effect waits for bootStage === "live") */
+  const clearBootPoll = () => {
+    if (bootPollRef.current !== null) {
+      window.clearInterval(bootPollRef.current);
+      bootPollRef.current = null;
+    }
+  };
+
+  const closeBootGreeting = () => {
+    if (bootClosedRef.current) return;
+    bootClosedRef.current = true;
+    clearBootPoll();
+    if (bootAutoCloseRef.current !== null) {
+      window.clearTimeout(bootAutoCloseRef.current);
+      bootAutoCloseRef.current = null;
+    }
+    cancelSpeech();
+    resetRecord();
+    setBootStage("live");
+  };
+
+  const scheduleBootClose = (ms: number) => {
+    if (bootClosedRef.current) return;
+    if (bootAutoCloseRef.current !== null) window.clearTimeout(bootAutoCloseRef.current);
+    bootAutoCloseRef.current = window.setTimeout(() => closeBootGreeting(), ms);
+  };
 
   /* spoken boot announcement - greeting, dynamic loaded modules, live location,
      weather and local time. Waits briefly for prefetched location/weather and
@@ -651,11 +686,66 @@ export default function App() {
         weather: w,
         variant,
       });
+      const greeting = line.split(/[.!。]/)[0].trim() || line;
+      const popupTime = new Date().toLocaleTimeString(lang === "zh" ? "zh-CN" : "en-US", {
+        hour: "numeric",
+        minute: "2-digit",
+        hour12: true,
+      });
+      setBootPopup({
+        line,
+        greeting,
+        lang,
+        modules,
+        location: loc ? formatLocation(loc) : null,
+        weather: w,
+        time: popupTime,
+      });
       pushMsg({ role: "ai", text: line, accent: STATE_COLORS.completed.accent });
       floatConversation("", line, "completed");
       if (speakOn && "speechSynthesis" in window) {
         resetRecord();
-        speak(line, lang, { rate: 0.97, pitch: 1.03 }, () => resetRecord());
+        clearBootPoll();
+        const started = speak(line, lang, { rate: 0.97, pitch: 1.03 }, () => {
+          resetRecord();
+          clearBootPoll();
+          scheduleBootClose(1000);
+        });
+        if (!started) {
+          scheduleBootClose(2500);
+        } else {
+          /* onend can be dropped in Electron: poll the synth state so the
+             popup closes 1 s after speech actually stops, or after ~2.8 s
+             when no voice ever starts */
+          const startedAt = Date.now();
+          let everSpoke = false;
+          bootPollRef.current = window.setInterval(() => {
+            if (bootClosedRef.current) {
+              clearBootPoll();
+              return;
+            }
+            const synth = window.speechSynthesis;
+            const active = synth.speaking || synth.pending || audio.state === "speaking";
+            if (active) {
+              everSpoke = true;
+              return;
+            }
+            if (everSpoke) {
+              clearBootPoll();
+              scheduleBootClose(1000);
+              return;
+            }
+            if (Date.now() - startedAt > 1800) {
+              clearBootPoll();
+              scheduleBootClose(1000);
+            }
+          }, 200);
+          /* failsafe for a hung engine: word-count speech estimate + tail */
+          const words = line.trim().split(/\s+/).length;
+          scheduleBootClose(Math.max(7000, Math.round((words / 2.2) * 1000) + 4000));
+        }
+      } else {
+        scheduleBootClose(2500);
       }
     };
     void run();
@@ -1153,11 +1243,13 @@ export default function App() {
     });
   };
 
-  /* voice-first: auto-start the mic on load, retry on the first interaction */
+  /* voice-first: auto-start the mic only after the welcome popup has closed,
+     retry on the first interaction */
   useEffect(() => {
+    if (!booted || bootStage !== "live") return;
     const kick = () => {
       if (micOnRef.current) return;
-startMic(getInputDeviceId() ?? undefined).then((r) => {
+      startMic(getInputDeviceId() ?? undefined).then((r) => {
         if (r.ok) {
           startListening();
           window.removeEventListener("pointerdown", kick);
@@ -1172,7 +1264,8 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
       window.removeEventListener("pointerdown", kick);
       window.removeEventListener("keydown", kick);
     };
-  }, []);
+    /* eslint-disable-next-line react-hooks/exhaustive-deps */
+  }, [booted, bootStage]);
 
   /* dead-default safety net: if the auto-picked input shows sustained silence,
      try ONE other input, then stop and point the user at Settings. Repeating
@@ -2597,6 +2690,17 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
           setBooted(true);
         }}
       />
+    );
+  }
+
+  /* welcome popup owns the screen until the spoken greeting ends (or is
+     skipped); only then does the main layout mount and listening begin */
+  if (bootStage !== "live") {
+    return (
+      <>
+        <Background />
+        <BootGreetingPopup data={bootPopup} onClose={closeBootGreeting} />
+      </>
     );
   }
 
