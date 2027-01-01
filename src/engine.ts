@@ -215,7 +215,7 @@ export function parseRoutePhrase(raw: string): string | null {
     .trim();
   const m =
     /^(?:give\s+me\s+|show\s+me\s+|get\s+me\s+)?(?:directions?|route|way)\s+(?:from\s+here\s+)?to\s+(.+?)(?:\s+from\s+here)?[.!?]*$/i.exec(cleaned) ||
-    /^(?:take|drive|direct|guide|navigate|route|bring)\s+me\s+(?:from\s+here\s+)?(?:to\s+)?(.+?)(?:\s+from\s+here)?[.!?]*$/i.exec(cleaned) ||
+    /^(?:take|drive|direct|guide|navigate|route|bring)\s+(?:me\s+)?(?:from\s+here\s+)?(?:to\s+)?(.+?)(?:\s+from\s+here)?[.!?]*$/i.exec(cleaned) ||
     /^(?:how\s+(?:do|can)\s+i|how\s+to)\s+(?:get|go|drive|walk|travel)\s+(?:from\s+here\s+)?to\s+(.+?)(?:\s+from\s+here)?[.!?]*$/i.exec(cleaned);
   if (!m) return null;
   const q = m[1]
@@ -226,11 +226,29 @@ export function parseRoutePhrase(raw: string): string | null {
   return q;
 }
 
+/* "where am I", "locate me", "show me on the map", "show my location" ->
+   asks for the user's own live position, never a place named "me". */
+export function isSelfLocateRequest(raw: string): boolean {
+  const t = String(raw ?? "")
+    .toLowerCase()
+    .replace(/[?.!,]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!t) return false;
+  if (/我在哪|我的位置|定位我|显示我的位置/.test(t)) return true;
+  if (/\bwhere am i\b/.test(t)) return true;
+  if (/\b(?:show|locate|find|mark|pin|put|place|track|display|see|open)\s+(?:me|myself|my\s+(?:current\s+)?(?:location|position|place|address)|where\s+i\s+am)\b/.test(t)) return true;
+  if (/\b(?:what(?:'s| is)?|where(?:'s| is)?)\s+my\s+(?:current\s+)?(?:location|position|address)\b/.test(t)) return true;
+  if (/\b(?:my|current)\s+(?:location|position)(?:\s+(?:on\s+(?:the\s+)?map|please))?$/.test(t)) return true;
+  return false;
+}
+
 /* Direct locate commands ("locate X", "where is X", "show X on the map",
    "I'm in X") -> the place query, without waiting for an LLM. */
 export function parseLocatePhrase(raw: string): string | null {
   const t = String(raw ?? "").trim();
   if (!t || /[\u4e00-\u9fa5]/.test(t)) return null;
+  if (isSelfLocateRequest(t)) return null;
   const m =
     /^(?:locate|pin|mark|put)\s+(.+?)(?:\s+(?:on|in)\s+(?:the\s+)?map)?[.!?]*$/i.exec(t) ||
     /^(?:show(?:\s+me)?|find|search)\s+(.+?)\s+(?:on|in)\s+(?:the\s+)?map[.!?]*$/i.exec(t) ||

@@ -41,6 +41,7 @@ import {
   rememberPayload,
   openPayload,
   mapPayload,
+  isSelfLocateRequest,
   parseLocatePhrase,
   parseRoutePhrase,
   parseQueuePhrase,
@@ -2008,7 +2009,12 @@ export default function App() {
     }
     else if (kind === "clarify") answer(response, emo);
     else if (kind === "confirm") answer(response, emo);
-    else answerWithData(response, extra, response, emo);
+    else {
+      const drawnRoute =
+        !response.trim() &&
+        runs.some((r) => r.tool === "location.manage" && r.ok && (r.data as { kind?: string } | null)?.kind === "route");
+      if (!drawnRoute) answerWithData(response, extra, response, emo);
+    }
 
     /* Mark-LI-style session journal: meaningful turns only */
     if (runs.length || decision.mode === "research") {
@@ -2400,8 +2406,8 @@ export default function App() {
       };
     }
 
-    /* direct directions: route from the user's live location and ask permission
-       in the map panel */
+    /* direct directions: live route drawn on the map - the map is the answer,
+       no speech or chat text on success */
     const routeQuery = parseRoutePhrase(raw);
     if (routeQuery) {
       return {
@@ -2411,11 +2417,24 @@ export default function App() {
             { action: "route", query: routeQuery, origin: "here" },
             deps()
           );
-          quickReply(
-            r.ok
-              ? r.summary || `Directions to ${routeQuery} — allow live location in the map to route from here.`
-              : r.error || `I couldn't find "${routeQuery}" on the map.`
-          );
+          if (!r.ok) quickReply(r.error || `I couldn't find "${routeQuery}" on the map.`);
+        },
+      };
+    }
+
+    /* self location: "where am I", "locate me", "show my location" -
+       open the map on the real device position and read the structured address */
+    if (isSelfLocateRequest(raw)) {
+      return {
+        run: async () => {
+          const r = await executeTool(toolByName("location.here") as ToolDef, {}, deps());
+          if (!r.ok) {
+            quickReply(r.error || "I couldn't determine your current location.");
+            return;
+          }
+          const d = (r.data ?? {}) as { address?: string; approximate?: boolean };
+          const addr = d.address || "your current location";
+          quickReply(d.approximate ? `Approximate location: ${addr}.` : `You're at ${addr}.`);
         },
       };
     }

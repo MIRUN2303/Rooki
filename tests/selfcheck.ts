@@ -766,7 +766,17 @@ assert(eng.parseLocatePhrase("remind me to travel to Coimbatore at 5") === null,
 assert(eng.parseRoutePhrase("directions to Coimbatore") === "Coimbatore", "directions route parses");
 assert(eng.parseRoutePhrase("take me from here to the Eiffel Tower") === "Eiffel Tower", "from-here route parses");
 assert(eng.parseRoutePhrase("direct me from here to Chennai") === "Chennai", "direct-me route parses");
+assert(eng.parseRoutePhrase("navigate to Chennai") === "Chennai", "navigate-to route parses");
 assert(eng.parseRoutePhrase("where is Chennai") === null, "plain locate is not a route command");
+assert(
+  eng.isSelfLocateRequest("where am I?") &&
+    eng.isSelfLocateRequest("locate me in one map") &&
+    eng.isSelfLocateRequest("show me on the map") &&
+    eng.isSelfLocateRequest("my location"),
+  "self-location intent detected"
+);
+assert(!eng.isSelfLocateRequest("locate Eiffel Tower"), "named place is not self location");
+assert(eng.parseLocatePhrase("locate me in one map") === null, "self locate is never geocoded as a place");
 assert(eng.parseLocatePhrase("Call mom") === null, "plain chat is not a locate command");
 assert(eng.detectIntent("do you remember my name") === "whoami", "remember my name routes to identity answer");
 assert(eng.detectIntent("what's my name?") === "whoami", "what's my name routes to identity answer");
@@ -801,6 +811,11 @@ assert(loc.pickRouteOrigin({ map: { latitude: 5, longitude: 6 } })?.longitude ==
 
 /* ---- map routing profiles and distance math ---- */
 assert(li.routeProfiles("walking")[0] === "foot" && li.routeProfiles("cycling")[0] === "bike", "route profiles map travel modes");
+assert(
+  li.formatRouteStep({ name: "Tiruppur Road", distance: 450, maneuver: { type: "turn", modifier: "right" } }) ===
+    "Turn right onto Tiruppur Road (450 m)",
+  "route step reads like a navigation cue"
+);
 const meters = li.haversineMeters({ latitude: 13.0827, longitude: 80.2707 }, { latitude: 13.0827, longitude: 80.2807 });
 assert(meters > 1000 && meters < 1200, `haversine sanity (${meters})`);
 

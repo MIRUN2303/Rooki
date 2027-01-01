@@ -85,6 +85,7 @@ export default function MapPanel({ onClose, seed }: MapPanelProps) {
   const markersRef = useRef<L.Marker[]>([]);
   const originMarkerRef = useRef<L.Marker | null>(null);
   const routeLineRef = useRef<L.Polyline | null>(null);
+  const routeCasingRef = useRef<L.Polyline | null>(null);
   const readyRef = useRef(false);
 
   const [tab, setTab] = useState<"map" | "images" | "info">("map");
@@ -119,6 +120,8 @@ export default function MapPanel({ onClose, seed }: MapPanelProps) {
     originMarkerRef.current = null;
     routeLineRef.current?.remove();
     routeLineRef.current = null;
+    routeCasingRef.current?.remove();
+    routeCasingRef.current = null;
   }, []);
 
   const drawRoute = useCallback((from: { latitude: number; longitude: number }, to: PlaceHit) => {
@@ -274,14 +277,24 @@ export default function MapPanel({ onClose, seed }: MapPanelProps) {
       setStatus("success");
       setQuery(`${d.destination.name} · route by ${d.mode}`);
       const points: L.LatLngExpression[] = d.geometry.map(([lat, lon]) => [lat, lon]);
+      routeCasingRef.current = L.polyline(points, {
+        color: "rgba(255, 255, 255, 0.92)",
+        weight: 9,
+        opacity: 0.95,
+        lineCap: "round",
+        lineJoin: "round",
+      }).addTo(map);
       routeLineRef.current = L.polyline(points, {
-        color: "#a78bfa",
-        weight: 4,
-        opacity: 0.9,
+        color: "#ff7a18",
+        weight: 5.5,
+        opacity: 1,
+        lineCap: "round",
+        lineJoin: "round",
       }).addTo(map);
       originMarkerRef.current = L.marker([d.origin.latitude, d.origin.longitude], {
-        icon: markerIcon("origin", 14),
+        icon: markerIcon("live", 16),
         interactive: false,
+        zIndexOffset: 400,
       }).addTo(map);
       markersRef.current.push(
         L.marker([d.destination.latitude, d.destination.longitude], {
@@ -294,7 +307,7 @@ export default function MapPanel({ onClose, seed }: MapPanelProps) {
             [d.bounds.minLat, d.bounds.minLon],
             [d.bounds.maxLat, d.bounds.maxLon],
           ],
-          { padding: [70, 70], duration: 1.2 }
+          { paddingTopLeft: [24, 56], paddingBottomRight: [36, 24], duration: 1.2 }
         );
       }
       setRouteInfo({
@@ -304,22 +317,8 @@ export default function MapPanel({ onClose, seed }: MapPanelProps) {
         mode: d.mode ?? "driving",
       });
       setShowSteps(false);
-      setSelected({
-        name: d.destination.name || "Destination",
-        city: "",
-        region: "",
-        country: "",
-        latitude: d.destination.latitude,
-        longitude: d.destination.longitude,
-      });
-      setPlaces([{
-        name: d.destination.name || "Destination",
-        city: "",
-        region: "",
-        country: "",
-        latitude: d.destination.latitude,
-        longitude: d.destination.longitude,
-      }]);
+      setSelected(null);
+      setPlaces([]);
       return true;
     },
     [clearMarkers]
@@ -878,14 +877,14 @@ export default function MapPanel({ onClose, seed }: MapPanelProps) {
                   <b>{routeInfo.eta}</b>
                   {routeInfo.steps.length > 0 && (
                     <button className="map-route-toggle" onClick={() => setShowSteps((v) => !v)}>
-                      {showSteps ? "Hide steps" : `${routeInfo.steps.length} steps`}
+                      {showSteps ? "Hide" : `Steps ${routeInfo.steps.length}`}
                     </button>
                   )}
                   <button className="map-route-x" onClick={() => setRouteInfo(null)} aria-label="clear route">×</button>
                 </div>
                 {showSteps && (
                   <ol className="map-route-steps">
-                    {routeInfo.steps.slice(0, 14).map((s, i) => <li key={i}>{s}</li>)}
+                    {routeInfo.steps.map((s, i) => <li key={i}>{s}</li>)}
                   </ol>
                 )}
               </div>
@@ -916,60 +915,59 @@ export default function MapPanel({ onClose, seed }: MapPanelProps) {
             )}
           </div>
 
-        </div>
-
-        {selected && (
-          <div className="map-location-card">
-            <div className="location-card-header">
-              <div className="location-info">
-                <span className="location-name">{selected.name.split(",")[0]}</span>
-                <span className="location-coords">
-                  {selected.latitude.toFixed(4)}, {selected.longitude.toFixed(4)}
-                </span>
+          {selected && (
+            <div className="map-location-card">
+              <div className="location-card-header">
+                <div className="location-info">
+                  <span className="location-name">{selected.name.split(",")[0]}</span>
+                  <span className="location-coords">
+                    {selected.latitude.toFixed(4)}, {selected.longitude.toFixed(4)}
+                  </span>
+                </div>
+                <button
+                  className="location-card-close"
+                  onClick={() => {
+                    setSelected(null);
+                    setPlaces([]);
+                    clearMarkers();
+                  }}
+                  aria-label="clear selection"
+                >
+                  ×
+                </button>
               </div>
-              <button
-                className="location-card-close"
-                onClick={() => {
-                  setSelected(null);
-                  setPlaces([]);
-                  clearMarkers();
-                }}
-                aria-label="clear selection"
-              >
-                ×
-              </button>
+              <div className="location-actions">
+                <button className="action-btn primary" onClick={handleSave} title="Save as default location">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
+                  </svg>
+                  <span>Save</span>
+                </button>
+                <button className="action-btn" onClick={handleCalendar} title="Add to calendar">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
+                    <line x1="16" y1="2" x2="16" y2="6" />
+                    <line x1="8" y1="2" x2="8" y2="6" />
+                    <line x1="3" y1="10" x2="21" y2="10" />
+                  </svg>
+                  <span>Calendar</span>
+                </button>
+                <button className="action-btn" onClick={handleRemember} title="Remember this place">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <path d="M12 21C7 17 3 13.5 3 9.5A4.5 4.5 0 0 1 12 6a4.5 4.5 0 0 1 9 3.5c0 4-4 7.5-9 11.5z" />
+                  </svg>
+                  <span>Remember</span>
+                </button>
+                <button className="action-btn" onClick={handleDirections} title="Get directions">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <polygon points="3 11 22 2 13 21 13 11 3 11" />
+                  </svg>
+                  <span>Directions</span>
+                </button>
+              </div>
             </div>
-            <div className="location-actions">
-              <button className="action-btn primary" onClick={handleSave} title="Save as default location">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
-                </svg>
-                <span>Save</span>
-              </button>
-              <button className="action-btn" onClick={handleCalendar} title="Add to calendar">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
-                  <line x1="16" y1="2" x2="16" y2="6" />
-                  <line x1="8" y1="2" x2="8" y2="6" />
-                  <line x1="3" y1="10" x2="21" y2="10" />
-                </svg>
-                <span>Calendar</span>
-              </button>
-              <button className="action-btn" onClick={handleRemember} title="Remember this place">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M12 21C7 17 3 13.5 3 9.5A4.5 4.5 0 0 1 12 6a4.5 4.5 0 0 1 9 3.5c0 4-4 7.5-9 11.5z" />
-                </svg>
-                <span>Remember</span>
-              </button>
-              <button className="action-btn" onClick={handleDirections} title="Get directions">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <polygon points="3 11 22 2 13 21 13 11 3 11" />
-                </svg>
-                <span>Directions</span>
-              </button>
-            </div>
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
       {tab === "images" && (

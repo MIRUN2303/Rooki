@@ -6740,7 +6740,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .map-stage {
   position: relative;
   flex: 1 1 0;
-  min-height: 0;
+  min-height: 200px;
   width: 100%;
   display: flex;
   flex-direction: column;
@@ -6908,22 +6908,26 @@ button { -webkit-tap-highlight-color: transparent; }
   50% { opacity: 0.5; }
 }
 
-/* Location Card — docked below the map, never over it */
+/* Location Card - floating over the bottom of the map */
 .map-location-card {
-  flex-shrink: 0;
-  margin: 10px 12px 12px;
-  background: linear-gradient(160deg, rgba(15, 15, 25, 0.98), rgba(8, 10, 16, 0.95));
-  border: 1px solid rgba(167, 139, 250, 0.25);
-  border-radius: 14px;
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  z-index: 25;
+  background: linear-gradient(160deg, rgba(15, 15, 25, 0.94), rgba(8, 10, 16, 0.92));
+  backdrop-filter: blur(16px) saturate(140%);
+  border: 1px solid rgba(167, 139, 250, 0.3);
+  border-radius: 12px;
   box-shadow:
-    0 12px 26px -16px rgba(0, 0, 0, 0.6),
+    0 12px 26px -12px rgba(0, 0, 0, 0.75),
     0 0 0 1px rgba(167, 139, 250, 0.1) inset;
   overflow: hidden;
   animation: location-card-enter 0.3s var(--ease-spring);
 }
 
 @keyframes location-card-enter {
-  from { opacity: 0; transform: translateY(16px) scale(0.96); }
+  from { opacity: 0; transform: translateY(14px) scale(0.97); }
   to { opacity: 1; transform: none; }
 }
 
@@ -6931,7 +6935,7 @@ button { -webkit-tap-highlight-color: transparent; }
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  padding: 14px 16px 8px;
+  padding: 9px 12px 6px;
   border-bottom: 1px solid rgba(167, 139, 250, 0.12);
 }
 
@@ -7019,16 +7023,16 @@ button { -webkit-tap-highlight-color: transparent; }
 .location-actions {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
-  gap: 8px;
-  padding: 12px 16px;
+  gap: 6px;
+  padding: 8px 12px 10px;
 }
 
 .action-btn {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
-  padding: 10px 12px;
+  gap: 6px;
+  padding: 7px 8px;
   border-radius: 10px;
   border: 1px solid rgba(167, 139, 250, 0.18);
   background: rgba(255, 255, 255, 0.02);
@@ -7773,7 +7777,7 @@ button { -webkit-tap-highlight-color: transparent; }
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 8px 10px;
+  padding: 7px 9px;
   border-radius: 11px;
   background: linear-gradient(170deg, rgba(16, 20, 36, 0.96), rgba(8, 10, 20, 0.96));
   border: 1px solid rgba(103, 232, 249, 0.28);
@@ -7784,25 +7788,27 @@ button { -webkit-tap-highlight-color: transparent; }
 .map-route-line {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--ink-dim);
 }
 .map-route-mode {
   font-family: var(--font-monexa);
-  font-size: 8px;
-  letter-spacing: 0.12em;
+  font-size: 7.5px;
+  letter-spacing: 0.1em;
   text-transform: uppercase;
   color: #67e8f9;
-  padding: 2px 6px;
+  padding: 2px 5px;
   border-radius: 99px;
   background: rgba(103, 232, 249, 0.12);
   border: 1px solid rgba(103, 232, 249, 0.25);
+  white-space: nowrap;
 }
 .map-route-line b {
   color: var(--ink-strong);
   font-weight: 600;
+  white-space: nowrap;
 }
 .map-route-line i {
   font-style: normal;

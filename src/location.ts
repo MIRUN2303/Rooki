@@ -24,6 +24,7 @@ export interface LocationContext {
   locality?: string;      // Neighbourhood / suburb / village
   district?: string;
   postalCode?: string;
+  street?: string;        // Road / street name from reverse geocoding
   approximate?: boolean;  // true only for coarse network/IP fallback
   provider?: string;      // windows-native | browser-gps | ip-approx | saved | ...
 }
@@ -39,6 +40,7 @@ export interface GeocodeResult {
   locality?: string;
   district?: string;
   postalCode?: string;
+  street?: string;
 }
 
 const LOCATION_KEY = "rooki.location.v1";
@@ -310,6 +312,7 @@ export function nominatimToResult(d: any, lat?: number, lon?: number): GeocodeRe
     locality: a.neighbourhood || a.suburb || a.quarter || a.hamlet || "",
     district: a.state_district || a.county || a.city_district || "",
     postalCode: a.postcode || "",
+    street: a.road || a.pedestrian || a.footway || a.cycleway || a.path || "",
     latitude: lat ?? parseFloat(d?.lat),
     longitude: lon ?? parseFloat(d?.lon),
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -333,6 +336,7 @@ export function photonToResult(f: any): GeocodeResult {
     locality,
     district,
     postalCode: p.postcode || "",
+    street: p.street || "",
     latitude: Number(coords[1]),
     longitude: Number(coords[0]),
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -583,6 +587,7 @@ function contextFromFix(fix: GeolocationResult, rev: GeocodeResult | null): Loca
     locality: rev?.locality || "",
     district: rev?.district || "",
     postalCode: rev?.postalCode || "",
+    street: rev?.street || "",
     latitude: fix.latitude,
     longitude: fix.longitude,
     timezone: rev?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -607,6 +612,7 @@ async function contextFromApprox(approx: ApproxLocation): Promise<LocationContex
     locality: rev?.locality || "",
     district: rev?.district || "",
     postalCode: rev?.postalCode || "",
+    street: rev?.street || "",
     latitude: approx.latitude,
     longitude: approx.longitude,
     timezone: rev?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone,

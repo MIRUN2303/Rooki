@@ -838,8 +838,8 @@ RULES:
   3) BARE transport with no named track ("next", "skip", "previous", "pause", "resume", "change the song" with no title) -> media.control {action:"next"|"previous"|"pause"|"resume"}. Never use media.control when the user named a song; never use music.play when they said queue/next.
   Playing music automatically continues in the background while you run other tasks and is never interrupted by system controls (volume, brightness, wifi, time, weather). Only stop/close the player when the user explicitly asks to stop/close the music; do not ask the user whether to keep music in the background.
 - Interface: you CAN control tabs and panels. Requests to show/open/switch/close tabs or panels (research, images, calendar, map, settings, chart, media) -> ui.control {action:"show"|"close",target:"research"|"images"|"calendar"|"map"|"settings"|"chart"|"media"|"all"}. Requests for pictures/images ("show images of X", "show images for this result") -> images.search {query?} (omit query for the last result). Never say you cannot switch tabs or control the screen.
-- Locations: whenever the user names or asks about a real place (city, landmark, address, "where is X", "show X on the map", "I'm in/at X") OR a web search/research result contains a specific location -> call map.locate {query:"X"} directly. No research step, no confirmation; if the place name is garbled by speech, fix the likely spelling and locate it.
-- Directions: "directions to X", "take me to X", "navigate to X", "drive me to X", "how do I get to X", "direct me from here to X" -> location.manage {action:"route", query:"X", origin:"here"}. The route always starts from the user's live location; the map panel shows the live-location permission card when needed, so never claim you lack location access or ask the user to repeat the destination.
+- Locations: whenever the user names or asks about a real place (city, landmark, address, "where is X", "show X on the map", "I'm in/at X") OR a web search/research result contains a specific location -> call map.locate {query:"X"} directly. No research step, no confirmation; if the place name is garbled by speech, fix the likely spelling and locate it. For the user's own position ("where am I", "locate me", "show my location", "show me on the map") -> call location.here {} - it gets a fresh device fix and opens the map on their position.
+- Directions: "directions to X", "take me to X", "navigate to X", "drive me to X", "how do I get to X", "direct me from here to X" -> location.manage {action:"route", query:"X", origin:"here"}. The route starts automatically from the user's live location and is drawn on the map with turn-by-turn steps; never ask the user for permission or to repeat the destination. The map is the answer - no spoken reply is needed for a route.
 - Time, date, weather, live facts ALWAYS come from tools (system.time, weather.get, web.search) - never invent them.
 - Remember: set shouldRemember true for durable preferences, facts, projects, relationships or nicknames the user states, and ALWAYS when the user explicitly asks to remember/save something ("remember...", "save it to your memory...", "note that...") — put the fact in memory_draft.content. For a nickname or name change ("call me X", "my nickname is X", "my name is X", "change my name to X") call memory.remember with parameters:{content:"<the user's words>"}. Never refuse a memory request and never announce it. Never remember passwords, API keys, card/bank numbers or other secrets.
 - References ("it","that","again") resolve from Working/Scheduled state; if nothing fits, one short clarification.
@@ -1576,7 +1576,17 @@ async function executePlan(
     });
   }
   const planMs = Math.round(performance.now() - t0);
-  /* the activity engine already wrote the exact turn (question/options) —
+  /* a drawn route is the answer: no spoken synthesis, no words */
+  const silentRoute =
+    runs.length > 0 &&
+    runs.every(
+      (r) =>
+        r.tool === "location.manage" &&
+        r.ok &&
+        (r.data as { kind?: string } | undefined)?.kind === "route"
+    );
+  if (silentRoute) return { runs, response: "", synthMs: 0 };
+  /* the activity engine already wrote the exact turn (question/options) -
      speak it directly instead of paying for another LLM rewrite */
   const ixRun = runs.find((r) => r.tool === "interaction.manage" && r.ok);
   const ixReply =

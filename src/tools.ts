@@ -49,7 +49,7 @@ import {
   type LayoutPanel,
   type UiSize,
 } from "./uiControl";
-import type { ResearchResult } from "./engine";
+import { isSelfLocateRequest, type ResearchResult } from "./engine";
 import {
   decideGoal,
   runGoal,
@@ -909,12 +909,63 @@ const TOOLS: ToolDef[] = [
     render: () => "Location cleared",
   },
   {
-    name: "map.locate",
-    desc: "locate/show a place on the map: args {query: 'Eiffel Tower'} — use for 'where is X', 'locate X', 'show X on the map', or any discussion about a place. Opens the map panel with markers, images and info. Directions/navigation use location.manage {action:'route'}.",
+    name: "location.here",
+    desc: "the user's own live position: args {} - use for 'where am I', 'locate me', 'show me on the map', 'my location/address'. Gets a fresh device fix, reverse-geocodes street, locality, city, district, region, postal code and country, opens the map on the user's position and returns the structured address data.",
     permission: "auto",
-    run: async (args) => {
+    run: async () => {
+      const { refreshLocation } = await import("./location");
+      const snap = await refreshLocation({ allowApprox: true, force: true });
+      const loc = snap.location;
+      if (!loc) {
+        return {
+          ok: false,
+          error: snap.error || "couldn't determine your current location",
+          data: { status: snap.status, permission: snap.permission },
+        };
+      }
+      const parts = [loc.street, loc.locality, loc.city, loc.region, loc.postalCode, loc.country].filter(Boolean);
+      const human = parts.join(", ") || loc.name;
+      const label = loc.city || loc.locality || human || "Your location";
+      window.dispatchEvent(
+        new CustomEvent("rooki-map-place", {
+          detail: { query: label, name: human || label, latitude: loc.latitude, longitude: loc.longitude },
+        })
+      );
+      window.dispatchEvent(new CustomEvent("rooki-map-open"));
+      const data = {
+        address: human,
+        street: loc.street || "",
+        locality: loc.locality || "",
+        city: loc.city || "",
+        district: loc.district || "",
+        region: loc.region || "",
+        postalCode: loc.postalCode || "",
+        country: loc.country || "",
+        latitude: loc.latitude,
+        longitude: loc.longitude,
+        accuracyMeters: loc.accuracy ?? null,
+        approximate: loc.approximate === true,
+        source: loc.provider || loc.source,
+        updatedAt: loc.updatedAt,
+      };
+      const summary = loc.approximate
+        ? `Approximate network location only, not a device fix: ${human}. Say clearly it is approximate.`
+        : `The user is at ${human}${loc.accuracy ? ` (accurate to about ${Math.round(loc.accuracy)} m)` : ""}.`;
+      return { ok: true, verified: !loc.approximate, data, summary };
+    },
+    render: (d) => JSON.stringify(d),
+  },
+  {
+    name: "map.locate",
+    desc: "locate/show a place on the map: args {query: 'Eiffel Tower'} - use for 'where is X', 'locate X', 'show X on the map', or any discussion about a place. Opens the map panel with markers, images and info. For the user's own position ('where am I', 'locate me') use location.here. Directions/navigation use location.manage {action:'route'}.",
+    permission: "auto",
+    run: async (args, deps) => {
       const query = String(args.query ?? "").trim();
       if (!query) return { ok: false, error: "query required", unsupported: true };
+      if (isSelfLocateRequest(query)) {
+        const here = toolByName("location.here");
+        return here ? here.run({}, deps) : { ok: false, error: "location unavailable" };
+      }
       /* locate directly: geocode (with web fallback inside searchLocation) and
          open the map now — never wait for a research pass */
       const { searchLocation, getCurrentLocation } = await import("./location");
@@ -956,30 +1007,39 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "location.manage",
-    desc: "single entry to the location layer: args {action:'locate'|'search'|'nearby'|'route'|'distance', query, origin?, mode?}. locate: research-before-geocode, resolve ONE exact place and open the map. search: list candidate places for a fuzzy query (messy transcription). nearby: places matching the query near the user. route: open the map with a road route + ETA to the query place. distance: road distance between origin and the query place. origin defaults to the saved/device location; mode: driving|walking|cycling. Returns structured JSON only — never fabricate places, roads, or times; when multiple matches exist, DO NOT guess — pick none and ask the user.",
+    desc: "single entry to the location layer: args {action:'locate'|'search'|'nearby'|'route'|'distance', query, origin?, mode?}. locate: research-before-geocode, resolve ONE exact place and open the map. search: list candidate places for a fuzzy query (messy transcription). nearby: places matching the query near the user. route: open the map with a road route + ETA to the query place. distance: road distance between origin and the query place. origin defaults to the live device location (fresh fix, IP fallback when needed); mode: driving|walking|cycling. Returns structured JSON only — never fabricate places, roads, or times; when multiple matches exist, DO NOT guess — pick none and ask the user.",
     permission: "auto",
-    run: async (args) => {
+    run: async (args, deps) => {
       const { suggest, resolvePlace, route, distance } = await import("./locationIntel");
       const { getDeviceLocation } = await import("./location");
       const action = String(args.action ?? "locate");
       const query = String(args.query ?? "").trim();
       const mode = (["driving", "walking", "cycling"].includes(String(args.mode)) ? String(args.mode) : "driving") as "driving" | "walking" | "cycling";
       if (!query) return { ok: false, error: "query required", unsupported: true };
+      if (action !== "route" && action !== "distance" && isSelfLocateRequest(query)) {
+        const here = toolByName("location.here");
+        return here ? here.run({}, deps) : { ok: false, error: "location unavailable" };
+      }
       const originLabel = String(args.origin ?? "").trim();
+      const wantsLive = !originLabel || /^(?:here|live|live location|my location|current location|current position)$/i.test(originLabel);
 
       const resolveOrigin = async (): Promise<{ latitude: number; longitude: number; name?: string } | null> => {
-        if (originLabel) {
+        if (!wantsLive) {
           const o = await resolvePlace(originLabel);
           if (o) return { latitude: o.latitude, longitude: o.longitude, name: o.name };
         }
+        /* directions always start from the live device position (IP fallback
+           when the OS has no fix); never a saved or stale place */
         try {
-          const { getCurrentLocation } = await import("./weather");
-          const loc = await getCurrentLocation();
-          if (loc?.latitude) return { latitude: loc.latitude, longitude: loc.longitude, name: loc.name };
+          const { refreshLocation } = await import("./location");
+          const snap = await refreshLocation({ allowApprox: true, force: true });
+          if (snap.location) {
+            return { latitude: snap.location.latitude, longitude: snap.location.longitude, name: "your current location" };
+          }
         } catch {}
         try {
           const pos = await getDeviceLocation();
-          return { latitude: pos.latitude, longitude: pos.longitude, name: "your location" };
+          return { latitude: pos.latitude, longitude: pos.longitude, name: "your current location" };
         } catch {}
         return null;
       };
@@ -992,29 +1052,8 @@ const TOOLS: ToolDef[] = [
       if (action === "route" || action === "distance") {
         const dest = await resolvePlace(query);
         if (!dest) return { ok: false, error: `couldn't resolve "${query}"`, unsupported: true };
-        const wantsLive = !originLabel || /^(?:here|live|live location|my location|current location|current position)$/i.test(originLabel);
-        if (action === "route" && wantsLive) {
-          /* the map panel owns the live-location permission prompt and builds
-             the road route from the device position after the user allows it */
-          const destination = { latitude: dest.latitude, longitude: dest.longitude, name: dest.name };
-          window.dispatchEvent(new CustomEvent("rooki-map-route", {
-            detail: {
-              origin: null,
-              destination,
-              geometry: [],
-              bounds: null,
-              distanceMeters: 0,
-              durationSeconds: 0,
-              steps: [],
-              mode,
-              needsLive: true,
-            },
-          }));
-          window.dispatchEvent(new CustomEvent("rooki-map-open"));
-          return { ok: true, verified: true, data: { to: destination, mode, needsLive: true }, summary: `Directions to ${dest.name} ready — allow live location in the map to route from here.` };
-        }
         const origin = await resolveOrigin();
-        if (!origin) return { ok: false, error: "no starting point — say where to start from", unsupported: true };
+        if (!origin) return { ok: false, error: "couldn't determine your current location", unsupported: true };
         const a = { latitude: origin.latitude, longitude: origin.longitude };
         const b = { latitude: dest.latitude, longitude: dest.longitude };
         const dist = await distance(a, b, mode);
@@ -1028,23 +1067,34 @@ const TOOLS: ToolDef[] = [
         };
         if (action === "distance") {
           const km = (rt ? rt.distanceMeters : dist.straightLineMeters) / 1000;
-          return { ok: true, verified: true, data, summary: `${dest.name} is ${km.toFixed(1)} km${rt ? ` by ${mode} — about ${Math.round(rt.durationSeconds / 60)} min` : " away (straight line)"}` };
+          return { ok: true, verified: true, data, summary: `${dest.name} is ${km.toFixed(1)} km${rt ? ` by ${mode} - about ${Math.round(rt.durationSeconds / 60)} min` : " away (straight line)"}` };
         }
-        if (!rt) return { ok: true, data, summary: `couldn't get road directions to ${dest.name} — straight line only` };
+        const geometry = rt ? rt.geometry : ([[a.latitude, a.longitude], [dest.latitude, dest.longitude]] as [number, number][]);
+        const bounds = rt
+          ? rt.bounds
+          : {
+              minLat: Math.min(a.latitude, dest.latitude),
+              minLon: Math.min(a.longitude, dest.longitude),
+              maxLat: Math.max(a.latitude, dest.latitude),
+              maxLon: Math.max(a.longitude, dest.longitude),
+            };
         window.dispatchEvent(new CustomEvent("rooki-map-route", {
           detail: {
             origin: a,
             destination: { latitude: dest.latitude, longitude: dest.longitude, name: dest.name },
-            geometry: rt.geometry,
-            bounds: rt.bounds,
-            distanceMeters: rt.distanceMeters,
-            durationSeconds: rt.durationSeconds,
-            steps: rt.steps,
+            geometry,
+            bounds,
+            distanceMeters: rt ? rt.distanceMeters : dist.straightLineMeters,
+            durationSeconds: rt ? rt.durationSeconds : 0,
+            steps: rt ? rt.steps : [],
             mode,
           },
         }));
         window.dispatchEvent(new CustomEvent("rooki-map-open"));
-        return { ok: true, verified: true, data, summary: `route to ${dest.name}: ${(rt.distanceMeters / 1000).toFixed(1)} km, about ${Math.round(rt.durationSeconds / 60)} min by ${mode}` };
+        const routeSummary = rt
+          ? `route to ${dest.name}: ${(rt.distanceMeters / 1000).toFixed(1)} km, about ${Math.round(rt.durationSeconds / 60)} min by ${mode}`
+          : `route to ${dest.name}: ${(dist.straightLineMeters / 1000).toFixed(1)} km straight line (no road data)`;
+        return { ok: true, verified: true, data: { kind: "route", ...data }, summary: routeSummary };
       }
 
       /* locate / search / nearby share candidate resolution */

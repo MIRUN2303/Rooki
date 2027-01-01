@@ -30,6 +30,29 @@ export interface RouteResult {
   bounds: { minLat: number; minLon: number; maxLat: number; maxLon: number };
 }
 
+const formatStepDistance = (m: number) => (m >= 1000 ? `${(m / 1000).toFixed(1)} km` : `${Math.round(m)} m`);
+
+/* OSRM step -> Google-maps style maneuver line with road name and distance */
+export function formatRouteStep(s: any): string {
+  const m = s?.maneuver ?? {};
+  const type = String(m.type || "");
+  const mod = String(m.modifier || "").replace(/_/g, " ");
+  const road = String(s?.name || "").trim();
+  let line = "";
+  if (type === "depart") line = road ? `Head ${mod || "out"} on ${road}` : "Start";
+  else if (type === "arrive") return "Arrive at destination";
+  else if (type === "roundabout" || type === "rotary") line = `At roundabout take exit ${m.exit ?? 1}${road ? ` onto ${road}` : ""}`;
+  else if (type === "turn" || type === "end of road") line = `Turn ${mod || "ahead"}${road ? ` onto ${road}` : ""}`;
+  else if (type === "new name" || type === "continue") line = `Continue ${mod || "ahead"}${road ? ` on ${road}` : ""}`;
+  else if (type === "merge") line = `Merge ${mod || "ahead"}${road ? ` onto ${road}` : ""}`;
+  else if (type === "fork") line = `Keep ${mod || "ahead"}${road ? ` onto ${road}` : ""}`;
+  else if (type === "on ramp" || type === "off ramp") line = `Take the ramp${mod ? ` ${mod}` : ""}${road ? ` onto ${road}` : ""}`;
+  else line = [type.replace(/_/g, " "), mod, road ? `onto ${road}` : ""].filter(Boolean).join(" ");
+  const d = Number(s?.distance ?? 0);
+  line = line.replace(/\s+/g, " ").trim();
+  return d > 15 ? `${line} (${formatStepDistance(d)})` : line;
+}
+
 export interface GeoCandidate {
   name: string;
   city: string;
@@ -352,16 +375,8 @@ export async function route(
       const rt = j.routes?.[0];
       if (!rt) continue;
       const coords: [number, number][] = (rt.geometry?.coordinates || []).map(([lon, lat]: [number, number]) => [lat, lon]);
-      const steps: string[] = (rt.legs?.[0]?.steps || [])
-        .map((s: any) => {
-          const m = s.maneuver ?? {};
-          const verb = [m.modifier, m.type].filter(Boolean).join(" ").trim();
-          return [verb && (m.type === "depart" ? "Head out" : m.type === "arrive" ? "Arrive" : verb), s.name]
-            .filter(Boolean)
-            .join(" ")
-            .trim();
-        })
-        .filter(Boolean);
+      const rawSteps: any[] = rt.legs?.[0]?.steps || [];
+      const steps: string[] = rawSteps.map(formatRouteStep).filter(Boolean);
       const lons = coords.map((c) => c[1]);
       const lats = coords.map((c) => c[0]);
       if (!coords.length) continue;
