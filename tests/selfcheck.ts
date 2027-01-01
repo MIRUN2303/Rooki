@@ -1198,11 +1198,16 @@ assert(
   cp.includes("THIS moment (conversation)") && cp.includes("2-4 natural sentences") && cp.includes("Commands/tool actions 1 short line"),
   "conversation section carries its own length/tone rules"
 );
+assert(
+  cp.includes("Expression in dialogue") && /exclamation marks/i.test(cp) && /question marks/i.test(cp),
+  "character prompt asks for expressive punctuation in dialogue"
+);
 const greetingCp = ps.characterPrompt("ROOKI", "Master", new Date(2027, 0, 1, 23, 0), "greeting");
 assert(
   greetingCp.includes("THIS moment (greeting)") && greetingCp.includes("waking-up boot greeting") && greetingCp.includes("Live system states are factual"),
   "greeting section carries its own length/tone rules"
 );
+assert(greetingCp.includes("Expression in dialogue"), "greeting section carries expression rules too");
 ps.setSituation({ panels: [] });
 ps.resetCharacterForTests();
 
@@ -1234,14 +1239,13 @@ const morningBrief = bg.buildBootAnnouncement({
   modules: bootModules,
   location: { city: "Coimbatore", region: "Tamil Nadu", country: "India" },
   weather: { temp: 28, condition: "Sunny", rain: 10 },
-  variant: 0,
 });
-assert(morningBrief.startsWith("Good morning, Master."), "morning greeting addresses Master");
+assert(morningBrief.startsWith("Good morning, Master."), "fallback greeting opens with time-appropriate greeting + address");
 assert(
   morningBrief.includes("Interface") && /TinyASR/.test(morningBrief) && /Voice Out/i.test(morningBrief),
   "boot brief names actual loaded modules dynamically"
 );
-assert(/three/i.test(morningBrief) && /(up and running|online)/.test(morningBrief), "boot brief confirms all systems active");
+assert(/online/.test(morningBrief), "boot brief confirms all systems active");
 assert(morningBrief.includes("Coimbatore, Tamil Nadu") && morningBrief.includes("28 degrees") && morningBrief.includes("sunny"), "boot brief includes live city/region and weather");
 assert(!/rain/i.test(morningBrief), "rain chance omitted when it is not relevant");
 assert(/9:15\s?AM/.test(morningBrief), "boot brief uses 12-hour local time");
@@ -1253,40 +1257,31 @@ const rainyBrief = bg.buildBootAnnouncement({
   modules: bootModules,
   location: { city: "Coimbatore", region: "Tamil Nadu" },
   weather: { temp: 30, condition: "Partly cloudy", rain: 70 },
-  variant: 1,
 });
-assert(rainyBrief.startsWith("Good afternoon, Master."), "afternoon greeting");
+assert(rainyBrief.startsWith("Good afternoon, Master."), "afternoon fallback uses good afternoon");
 assert(/rain/i.test(rainyBrief) && /70/.test(rainyBrief), "rain chance mentioned when relevant");
 const eveningBrief = bg.buildBootAnnouncement({
   now: new Date(2027, 0, 1, 19, 10),
   modules: bootModules,
-  variant: 0,
 });
-assert(eveningBrief.startsWith("Good evening, Master."), "evening greeting");
+assert(eveningBrief.startsWith("Good evening, Master.") && /Interface/.test(eveningBrief), "evening fallback opens good evening and keeps facts");
 assert(!/degrees|Coimbatore|Tamil Nadu/.test(eveningBrief), "location and weather skipped when unavailable");
 const nightBrief = bg.buildBootAnnouncement({
   now: new Date(2027, 0, 1, 23, 30),
   modules: bootModules,
-  variant: 0,
 });
-assert(nightBrief.startsWith("Hey, Master.") && !/good night/i.test(nightBrief), "night greeting is Hey, Master");
+assert(nightBrief.includes("Master") && !/good night/i.test(nightBrief), "night fallback carries facts without good night");
 const degradedBrief = bg.buildBootAnnouncement({
   now: new Date(2027, 0, 1, 10, 0),
   modules: [
     { label: "Interface", state: "ok" },
-    { label: "STT — TinyASR", state: "degraded" },
+    { label: "STT - TinyASR", state: "degraded" },
     { label: "Voice Out", state: "ok" },
   ],
-  variant: 0,
 });
 assert(/TinyASR/.test(degradedBrief) && /warming up/i.test(degradedBrief), "degraded module reported as actual issue");
 assert(!/all three|three systems are up|online and ready/i.test(degradedBrief), "degraded module is not claimed active");
-const v0 = bg.buildBootAnnouncement({ now: new Date(2027, 0, 1, 9, 0), modules: bootModules, variant: 0 });
-const v1 = bg.buildBootAnnouncement({ now: new Date(2027, 0, 1, 9, 0), modules: bootModules, variant: 1 });
-const v2 = bg.buildBootAnnouncement({ now: new Date(2027, 0, 1, 9, 0), modules: bootModules, variant: 2 });
-const v3 = bg.buildBootAnnouncement({ now: new Date(2027, 0, 1, 9, 0), modules: bootModules, variant: 3 });
-assert(new Set([v0, v1, v2, v3]).size === 4 && bg.BOOT_VARIANT_COUNT === 4, "greeting varies between launches");
-assert(bg.spokenModuleName("STT — TINYASR") === "STT TinyASR", "module labels spoken naturally");
+assert(bg.spokenModuleName("STT - TINYASR") === "STT TinyASR", "module labels spoken naturally");
 assert(bg.parseBootReport('[{"label":"Interface","state":"ok"}]')?.[0].label === "Interface", "boot report query parses");
 assert(bg.parseBootReport("not json") === null, "junk boot report ignored");
 const bootPrompt = bg.buildBootAiPrompt(
@@ -1312,29 +1307,74 @@ assert(
   "boot AI prompt includes location and weather"
 );
 assert(
-  /You decide the vibe/i.test(bootPrompt.system) && /never say all are fine/i.test(bootPrompt.system),
+  /you decide/i.test(bootPrompt.system) && /never say all are fine/i.test(bootPrompt.system),
   "boot AI prompt lets AI decide the vibe and forbids false all-good claims"
 );
 assert(
   /late night/i.test(bootPrompt.user) && /THIS moment \(greeting\)/i.test(bootPrompt.system),
   "boot AI prompt carries the time-of-day character with greeting section rules"
 );
+assert(
+  /Creative angle/.test(bootPrompt.system) && /your mind drifts toward/i.test(bootPrompt.system),
+  "boot AI prompt lets the AI invent a fresh creative angle"
+);
+assert(
+  /there is no template/i.test(bootPrompt.system) && !/OPENERS|CLOSERS/.test(bootPrompt.system),
+  "boot AI prompt leaves the greeting wording to the AI"
+);
+assert(
+  /Always open with a real, natural spoken greeting/i.test(bootPrompt.system) &&
+    /Never skip the greeting or the address/i.test(bootPrompt.system) &&
+    /Express it with real feeling and punctuation/i.test(bootPrompt.system),
+  "boot AI prompt requires a time-appropriate greeting with address and expression"
+);
+assert(
+  /2-4 short natural spoken sentences/i.test(bootPrompt.system) &&
+    /never exceed 4 sentences \(3 late night\)/i.test(bootPrompt.system),
+  "boot AI prompt keeps the short greeting length budget"
+);
+const noGreetAi = bg.ensureBootStates(
+  "Interface, STT TinyASR and Voice Out are all online. You're up late again?",
+  { now: new Date(2027, 0, 1, 15, 30), master: "mirun", modules: bootModules }
+);
+assert(
+  noGreetAi.startsWith("Good afternoon, mirun.") && /online/i.test(noGreetAi),
+  `AI greeting missing a greeting/address gets a time-appropriate opener (${noGreetAi})`
+);
+const prevPrompt = bg.buildBootAiPrompt(
+  {
+    now: new Date(2027, 0, 1, 9, 0),
+    modules: bootModules,
+    previousGreeting: "Good morning, Master. Old canned line.",
+  },
+  "ROOKI"
+);
+assert(
+  prevPrompt.user.includes("Good morning, Master. Old canned line.") &&
+    /Do not reuse its opener/i.test(prevPrompt.user),
+  "boot AI prompt shows the previous greeting and forbids repeating it"
+);
+const sp1 = ps.creativeSpark(new Date(2027, 0, 1, 23, 0));
+const sp2 = ps.creativeSpark(new Date(2027, 0, 1, 23, 0));
+assert(
+  sp1.theme && sp1.lens && sp2.theme !== sp1.theme && !("line" in sp1),
+  "creative spark changes theme per call without pre-written dialogue"
+);
 const aiNoStates = bg.ensureBootStates(
   "Hey Master. It's 1 AM and you're awake again - what happened to you? Oh god.",
-  { now: new Date(2027, 0, 1, 1, 1), modules: bootModules, variant: 0 }
+  { now: new Date(2027, 0, 1, 1, 1), modules: bootModules }
 );
 assert(
   aiNoStates.includes("Hey Master.") &&
     /Interface/.test(aiNoStates) &&
     /TinyASR/.test(aiNoStates) &&
     /Voice Out/i.test(aiNoStates) &&
-    /three/i.test(aiNoStates) &&
-    /(up and running|online)/i.test(aiNoStates),
+    /online/i.test(aiNoStates),
   "AI greeting gets live module states appended when it skipped them"
 );
 const aiWithStates = "Evening. Interface, STT TinyASR and Voice Out are all online, so we're good to go.";
 assert(
-  bg.ensureBootStates(aiWithStates, { now: new Date(2027, 0, 1, 19, 0), modules: bootModules, variant: 0 }) ===
+  bg.ensureBootStates(aiWithStates, { now: new Date(2027, 0, 1, 19, 0), modules: bootModules }) ===
     aiWithStates,
   "AI greeting that already names all module states is not padded"
 );
@@ -1342,17 +1382,49 @@ const longAi = "Hey Master. It's 1 AM. Go to sleep. You're impossible. I'm still
 const cappedGreeting = bg.ensureBootStates(longAi, {
   now: new Date(2027, 0, 1, 1, 0),
   modules: bootModules,
-  variant: 0,
 });
 assert(
-  cappedGreeting.split(/(?<=[.!?])\s+/).filter(Boolean).length <= 4 &&
+  cappedGreeting.split(/(?<=[.!?])\s+/).filter(Boolean).length <= 3 &&
     /Interface/.test(cappedGreeting) &&
     /TinyASR/.test(cappedGreeting),
-  "boot greeting stays within 4 sentences and still carries module states"
+  "late-night boot greeting stays within 3 sentences and still carries module states"
+);
+assert(
+  morningBrief.split(/(?<=[.!?])\s+/).filter(Boolean).length <= 4,
+  "fallback greeting stays within 4 sentences"
+);
+const lateFallback = bg.buildBootAnnouncement({
+  now: new Date(2027, 0, 1, 1, 14),
+  master: "mirun",
+  modules: bootModules,
+  location: { city: "Tiruppur", region: "Tamil Nadu" },
+  weather: { temp: 22, condition: "Smoky haze", rain: 10 },
+});
+assert(
+  (lateFallback.match(/1:14\s?AM/g) ?? []).length === 1 &&
+    /Tiruppur, Tamil Nadu/.test(lateFallback) &&
+    lateFallback.split(/(?<=[.!?])\s+/).filter(Boolean).length <= 3,
+  `late-night fallback states the time once with live facts and stays within 3 sentences (${lateFallback})`
+);
+const dupeAi = "Hey Master. Hey Master. Interface, STT TinyASR and Voice Out are all online. Go to sleep.";
+const dupeOut = bg.ensureBootStates(dupeAi, { now: new Date(2027, 0, 1, 1, 14), modules: bootModules });
+assert(
+  (dupeOut.match(/Hey Master/g) ?? []).length === 1,
+  "duplicate AI greeting sentence is dropped"
+);
+const partialAi = bg.ensureBootStates("Interface and Voice Out are online. What's up?", {
+  now: new Date(2027, 0, 1, 9, 0),
+  modules: bootModules,
+});
+assert(
+  (partialAi.match(/Interface/g) ?? []).length === 1 &&
+    (partialAi.match(/Voice Out/g) ?? []).length === 1 &&
+    /TinyASR is online/.test(partialAi),
+  `partial module mention appends only the missing module (${partialAi})`
 );
 const longGoodAi = "One. Two. Three. Four. Five. Interface, STT TinyASR and Voice Out are all online.";
 assert(
-  bg.ensureBootStates(longGoodAi, { now: new Date(2027, 0, 1, 9, 0), modules: bootModules, variant: 0 })
+  bg.ensureBootStates(longGoodAi, { now: new Date(2027, 0, 1, 9, 0), modules: bootModules })
     .split(/(?<=[.!?])\s+/)
     .filter(Boolean).length === 4,
   "boot greeting with states is capped at 4 sentences"
@@ -1366,7 +1438,6 @@ const aiSilentBad = bg.ensureBootStates(
       { label: "STT — TinyASR", state: "degraded" },
       { label: "Voice Out", state: "ok" },
     ],
-    variant: 0,
   }
 );
 assert(
@@ -1382,7 +1453,6 @@ const aiFalseAllGood = bg.ensureBootStates(
       { label: "STT — TinyASR", state: "degraded" },
       { label: "Voice Out", state: "ok" },
     ],
-    variant: 0,
   }
 );
 assert(

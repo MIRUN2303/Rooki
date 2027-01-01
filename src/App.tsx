@@ -72,7 +72,6 @@ import {
   saveSessionSummary,
   retrieveContext,
   compactMemory,
-  llmChat,
   llmChatResult,
   LLM_TRACE,
   rememberContent,
@@ -136,8 +135,7 @@ import {
   buildBootAnnouncement,
   ensureBootStates,
   parseBootReport,
-  BOOT_VARIANT_COUNT,
-  BOOT_VARIANT_KEY,
+  BOOT_LAST_KEY,
   type BootModuleStatus,
 } from "./bootGreeting";
 import { getWeather } from "./weather";
@@ -759,15 +757,13 @@ export default function App() {
       if (cancelled) return;
 
       const lang = langRef.current;
-      const lastRaw = localStorage.getItem(BOOT_VARIANT_KEY);
-      const last = lastRaw === null ? -1 : Number(lastRaw);
-      let variant = Math.floor(Math.random() * BOOT_VARIANT_COUNT);
-      if (Number.isFinite(last) && variant === last) variant = (variant + 1) % BOOT_VARIANT_COUNT;
-      try {
-        localStorage.setItem(BOOT_VARIANT_KEY, String(variant));
-      } catch {
-        /* storage unavailable */
-      }
+      const prevGreeting = (() => {
+        try {
+          return localStorage.getItem(BOOT_LAST_KEY) || undefined;
+        } catch {
+          return undefined;
+        }
+      })();
       const spokenLoc = loc && !loc.approximate && loc.city ? loc : null;
       const greetingInput = {
         now: new Date(),
@@ -776,7 +772,7 @@ export default function App() {
         modules,
         location: spokenLoc ? { city: spokenLoc.city, region: spokenLoc.region, country: spokenLoc.country } : null,
         weather: w,
-        variant,
+        previousGreeting: prevGreeting,
       };
       let line = buildBootAnnouncement(greetingInput);
       /* the AI decides the actual welcome and its vibe from time, system
@@ -784,23 +780,35 @@ export default function App() {
       if (anyProviderConfigured(settings) && lang === "en") {
         const prompt = buildBootAiPrompt(greetingInput, settings.assistantName || "ROOKI");
         let ai: string | null = null;
+        let why = "";
         try {
-          ai = await llmChat(settings, prompt.system, prompt.user, {
+          const res = await llmChatResult(settings, prompt.system, prompt.user, {
             purpose: "chat",
-            maxTokens: 240,
-            temperature: 0.9,
-            timeoutMs: 8000,
+            maxTokens: 220,
+            temperature: 1.0,
+            timeoutMs: 15000,
           });
-        } catch {
-          ai = null;
+          if (res.ok) ai = res.text;
+          else why = `${res.error.type}: ${res.error.message}`;
+        } catch (e) {
+          why = e instanceof Error ? e.message : String(e);
         }
         if (cancelled) return;
         const clean = ai ? speechClean(ai).replace(/^["']|["']$/g, "").replace(/\s+/g, " ").trim() : "";
         if (clean.length >= 12 && clean.length <= 700) line = ensureBootStates(clean, greetingInput);
-        logDebug("boot", clean ? "ai greeting" : "fallback greeting", line.slice(0, 300));
+        logDebug(
+          "boot",
+          clean ? "ai greeting" : "fallback greeting",
+          clean ? line.slice(0, 300) : `${why || "empty response"} | ${line.slice(0, 200)}`
+        );
       }
       if (cancelled || bootSpokenRef.current) return;
       bootSpokenRef.current = true;
+      try {
+        localStorage.setItem(BOOT_LAST_KEY, line);
+      } catch {
+        /* storage unavailable */
+      }
       const greeting = line.split(/[.!。]/)[0].trim() || line;
       const now = new Date();
       const locale = lang === "zh" ? "zh-CN" : "en-US";

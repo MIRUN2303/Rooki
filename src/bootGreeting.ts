@@ -1,10 +1,10 @@
-/* Spoken boot announcement: when the AI is configured it decides the exact
-   welcome itself from ROOKI's character, the time, the live module states,
-   location and weather. The pure builder below is the offline/fallback welcome
-   with four rotating personalities (warm/funny, teasing, grumpy, soft) so the
-   app never speaks like a robot even without a model. */
+/* Spoken boot announcement: the AI configured in Settings writes every
+   greeting fresh, live, from ROOKI's character + the exact time, module
+   states, location and weather. No sentence pools or pre-planned openers -
+   only a minimal factual fallback is kept for when the AI provider is
+   unreachable or not configured. */
 
-import { characterPrompt, timeVibe } from "./persona";
+import { characterPrompt, dayPart, timeVibe } from "./persona";
 
 export interface BootModuleStatus {
   label: string;
@@ -30,11 +30,11 @@ export interface BootGreetingInput {
   modules: BootModuleStatus[];
   location?: BootLocationInfo | null;
   weather?: BootWeatherInfo | null;
-  variant?: number;
+  /** last spoken greeting - the AI is told not to repeat it */
+  previousGreeting?: string;
 }
 
-export const BOOT_VARIANT_COUNT = 4;
-export const BOOT_VARIANT_KEY = "rooki.boot.variant";
+export const BOOT_LAST_KEY = "rooki.boot.last";
 
 export function parseBootReport(raw: string | null | undefined): BootModuleStatus[] | null {
   if (!raw) return null;
@@ -78,104 +78,37 @@ function joinNames(names: string[]): string {
   return `${names.slice(0, -1).join(", ")}, and ${names[names.length - 1]}`;
 }
 
-const NUMBER_WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight"];
 const cap = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) : s);
 
-function timePeriod(hour: number): "morning" | "afternoon" | "evening" | "night" | "late-night" {
-  if (hour < 5) return "late-night";
-  if (hour < 12) return "morning";
-  if (hour < 17) return "afternoon";
-  if (hour < 21) return "evening";
-  return "night";
-}
-
-function tempMood(temp: number): string {
-  if (temp <= 12) return "chilly";
-  if (temp <= 20) return "cool";
-  if (temp <= 27) return "pleasant";
-  if (temp <= 32) return "warm";
-  return "hot";
-}
-
-function weatherFacts(input: BootGreetingInput): string {
+function weatherFact(input: BootGreetingInput): string {
   const loc = input.location;
   const place = loc ? [loc.city, loc.region].filter(Boolean).join(", ") || loc.country || "" : "";
   const weather = place ? input.weather : null;
   if (!place) return "";
-  if (!weather || !Number.isFinite(weather.temp)) return `You're in ${place} right now.`;
+  if (!weather || !Number.isFinite(weather.temp)) return `You're in ${place}.`;
   const temp = Math.round(weather.temp);
-  const mood = tempMood(temp);
   const cond = (weather.condition || "").trim().toLowerCase();
   const condOk = cond && cond !== "unknown";
-  const condPhrase = condOk ? ` and ${cond}` : "";
   const rainPct = Math.round(weather.rain ?? 0);
   const rainRelevant = rainPct >= 40;
   const condRain = /rain|drizzle|shower|storm/.test(cond);
   const rainPhrase = !rainRelevant
     ? ""
     : condRain
-      ? ", and rain likely later"
+      ? ", and rain is likely later"
       : `, with about a ${rainPct} percent chance of rain later`;
-  return `You're in ${place} today, and it's a ${mood} ${temp} degrees${condPhrase}${rainPhrase}.`;
+  return `You're in ${place}, around ${temp} degrees${condOk ? ` and ${cond}` : ""}${rainPhrase}.`;
 }
 
-const OPENERS: Record<ReturnType<typeof timePeriod>, string[]> = {
-  "late-night": [
-    "Hey, {master}. It's {time} - what happened to you, why are you still awake? Oh god.",
-    "Hey, {master}. {time} and you're up? Insomnia, or just bad decisions?",
-    "Hey, {master}. It's {time}. Unbelievable - go to sleep... eventually. I'm awake too, so whatever.",
-    "Hey, {master}. It's {time} - the quiet hours. I'm here if you need me.",
-  ],
-  morning: [
-    "Good morning, {master}. Look at you, awake and everything - I'm impressed.",
-    "Good morning, {master}. Coffee first, or straight into chaos?",
-    "Good morning, {master}. Ugh, morning. I'm awake, which is more than I can say for your pillow.",
-    "Good morning, {master}. Gentle start today - no rush, I'm already up.",
-  ],
-  afternoon: [
-    "Good afternoon, {master}. Half the day's gone and you're still pretending to be productive? Cute.",
-    "Good afternoon, {master}. Still alive, still pretending to work?",
-    "Good afternoon, {master}. Took you long enough to show up.",
-    "Good afternoon, {master}. Taking it easy this afternoon? Good.",
-  ],
-  evening: [
-    "Good evening, {master}. The day's finally off your back.",
-    "Good evening, {master}. Clocking out, or just taking a break?",
-    "Good evening, {master}. Finally, some peace and quiet - oh wait, you're here.",
-    "Good evening, {master}. Soft landing - the night's yours.",
-  ],
-  night: [
-    "Hey, {master}. It's {time} - still up? I'm awake too, so no judgement.",
-    "Hey, {master}. Night owl mode again? Respect.",
-    "Hey, {master}. {time} - you should be asleep, but fine, I'm here.",
-    "Hey, {master}. Winding down? I'm here for the quiet part.",
-  ],
-};
-
-const CLOSERS: Record<ReturnType<typeof timePeriod>, string[]> = {
-  "late-night": ["What's on your mind?", "Talk to me - what's up?", "What do you want?", "I'm right here. What do you need?"],
-  morning: ["What are we getting into today?", "Where do we start?", "Get moving - what's the plan?", "What's on your mind?"],
-  afternoon: ["What are we working on?", "What's next?", "Well? What do you want?", "How's the afternoon treating you?"],
-  evening: ["We've got time. What's the plan?", "What's on your mind tonight?", "Fine, since you're here - what do you need?", "How do you want to spend the evening?"],
-  night: ["Still up? What are we doing?", "What's keeping you up?", "Make it quick - what do you need?", "What's on your mind?"],
-};
-
-function statusLine(
-  modules: BootModuleStatus[],
-  variant: number
-): string {
-  const names = modules.map((m) => spokenModuleName(m.label)).filter(Boolean);
+/* Plain factual status sentence - used by the fallback and to guarantee the
+   AI greeting carries the real module states. */
+function statusLine(modules: BootModuleStatus[]): string {
   const ok = modules.filter((m) => m.state === "ok");
   const bad = modules.filter((m) => m.state !== "ok");
   if (!modules.length) return "I'm awake and ready.";
   if (!bad.length) {
-    const numWord = NUMBER_WORDS[modules.length] ?? String(modules.length);
-    if (modules.length === 1) return `The one system is up and running — ${joinNames(names)}.`;
-    const all = `All ${numWord} are up and running — ${joinNames(names)}.`;
-    if (variant === 1) return `All ${numWord} are online — ${joinNames(names)} — so no excuses today.`;
-    if (variant === 2) return `Fine, the tech's behaving: all ${numWord} are online — ${joinNames(names)}.`;
-    if (variant === 3) return `All ${numWord} are online — ${joinNames(names)} — everything's calm here.`;
-    return all;
+    const names = joinNames(modules.map((m) => spokenModuleName(m.label)).filter(Boolean));
+    return modules.length === 1 ? `${names} is online.` : `${cap(names)} are all online.`;
   }
   const badPhrases = bad
     .map((m) => {
@@ -197,6 +130,9 @@ const normWords = (s: string) =>
     .replace(/\s+/g, " ")
     .trim();
 
+const splitSentences = (text: string) =>
+  (text.match(/[^.!?]+[.!?]+["')\]]*|[^.!?]+$/g) ?? [text]).map((p) => p.trim()).filter(Boolean);
+
 function mentionsModule(line: string, label: string): boolean {
   const ln = normWords(line);
   const spoken = normWords(spokenModuleName(label));
@@ -206,89 +142,111 @@ function mentionsModule(line: string, label: string): boolean {
   return tokens.length > 0 && tokens.every((w) => ln.includes(w));
 }
 
+function uniqueSentences(text: string): string {
+  const seen = new Set<string>();
+  return splitSentences(text)
+    .filter((p) => {
+      const key = normWords(p);
+      if (!key || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .join(" ");
+}
+
 function capSentences(text: string, max: number): string {
-  const parts = (text.match(/[^.!?]+[.!?]+["')\]]*|[^.!?]+$/g) ?? [text]).map((p) => p.trim()).filter(Boolean);
+  const parts = splitSentences(text);
   if (parts.length <= max) return text.trim();
   return parts.slice(0, max).join(" ");
 }
 
-/* The AI writes the vibe of the welcome; the live module states are a fact
-   the greeting must always carry, and the section length is fixed at 2-4
-   short sentences. If the model skipped any module (or claimed everything is
-   fine while a module is degraded/failed), append the honest status sentence
-   built from the actual boot report, trimming the AI line so the total stays
-   within 4 sentences. */
+function timeGreeting(now: Date): string {
+  const h = now.getHours();
+  if (h >= 5 && h < 12) return "Good morning";
+  if (h >= 12 && h < 17) return "Good afternoon";
+  if (h >= 17 && h < 21) return "Good evening";
+  return "Hey";
+}
+
+/* Greeting length budget stays the same whether the AI or the fallback writes
+   it: 2-4 short sentences, late night 2-3. */
+function maxGreetingSentences(now: Date): number {
+  return dayPart(now) === "late-night" ? 3 : 4;
+}
+
+function hasGreetingStart(line: string): boolean {
+  const first = (splitSentences(line)[0] || "").toLowerCase();
+  return /\b(?:hi|hey|hello|yo|morning|afternoon|evening|greetings|good\s+(?:morning|afternoon|evening|day))\b/.test(first);
+}
+
+function moduleStatePhrase(m: BootModuleStatus): string {
+  const n = spokenModuleName(m.label);
+  return m.state === "ok"
+    ? `${n} is online`
+    : m.state === "degraded"
+      ? `${n} is still warming up in the background`
+      : `${n} didn't come up properly`;
+}
+
+/* The AI writes the whole welcome in its own words; the live module states
+   are a fact the greeting must always carry, and the section length stays
+   2-4 short sentences. If the model skipped any module (or claimed everything
+   is fine while a module is degraded/failed), append the honest status text
+   and trim the AI line so the total stays within 4 sentences. */
 export function ensureBootStates(aiLine: string, input: BootGreetingInput): string {
-  const line = aiLine.trim();
+  let line = uniqueSentences(aiLine.trim());
   if (!line) return line;
+  if (!hasGreetingStart(line)) line = `${timeGreeting(input.now)}, ${input.master || "Master"}. ${line}`;
+  const maxS = maxGreetingSentences(input.now);
   const modules = input.modules.filter((m) => m && m.label);
-  if (!modules.length) return capSentences(line, 4);
-  const missing = modules.filter((m) => !mentionsModule(line, m.label));
+  if (!modules.length) return capSentences(line, maxS);
   const bad = modules.filter((m) => m.state !== "ok");
   const falseAllGood =
     bad.length > 0 &&
     /\ball(?:\s+(?:three|four|five|\d+))?(?:\s+(?:systems|modules))?\s+(?:are\s+)?(?:online|fine|good|ready|working|up)\b/i.test(
       line
     );
-  const variant = Math.abs(Math.floor(input.variant ?? 0)) % BOOT_VARIANT_COUNT;
-  if (falseAllGood) return buildBootAnnouncement({ ...input, variant });
+  if (falseAllGood) return buildBootAnnouncement({ ...input, previousGreeting: undefined });
+  const capped = capSentences(line, maxS);
+  const missing = modules.filter((m) => !mentionsModule(capped, m.label));
   const honestBad =
     bad.length === 0 ||
-    /\b(?:warming up|degraded|still loading|loading|failed|didn'?t start|not (?:ready|working)|offline)\b/i.test(line);
-  if (!missing.length && honestBad) return capSentences(line, 4);
-  return `${capSentences(line, 3)} ${statusLine(modules, variant)}`;
+    /\b(?:warming up|degraded|still loading|loading|failed|didn'?t start|not (?:ready|working)|offline)\b/i.test(capped);
+  if (!missing.length && honestBad) return capped;
+  const need = modules.filter((m) => missing.includes(m) || (m.state !== "ok" && !honestBad));
+  if (need.length === modules.length) return `${capSentences(line, maxS - 1)} ${statusLine(modules)}`;
+  const phrases = need.map(moduleStatePhrase);
+  const extra = `${phrases.slice(0, -1).join(", ")}${phrases.length > 1 ? " and " : ""}${phrases[phrases.length - 1]}`;
+  return `${capSentences(line, maxS - 1)} Also, ${extra}.`;
 }
 
+/* Minimal factual fallback only if the AI provider is unavailable. The live
+   greeting is written by the AI (buildBootAiPrompt); this just states real
+   facts so ROOKI never invents or fails silently. */
 export function buildBootAnnouncement(input: BootGreetingInput): string {
-  const now = input.now;
   const master = input.master || "Master";
-  const zh = input.lang === "zh";
-  const hour = now.getHours();
-  const period = timePeriod(hour);
-  const variant = Math.abs(Math.floor(input.variant ?? 0)) % BOOT_VARIANT_COUNT;
   const modules = input.modules.filter((m) => m && m.label);
-  const time = now.toLocaleTimeString(zh ? "zh-CN" : "en-US", { hour: "numeric", minute: "2-digit", hour12: true });
-
-  if (zh) {
-    const greet = period === "morning" ? "早上好" : period === "afternoon" ? "下午好" : period === "evening" ? "晚上好" : "嘿";
-    const names = modules.map((m) => spokenModuleName(m.label)).filter(Boolean);
-    const ok = modules.filter((m) => m.state === "ok");
-    const bad = modules.filter((m) => m.state !== "ok");
-    let status: string;
-    if (modules.length && !bad.length) {
-      status = `一切就绪，${NUMBER_WORDS[modules.length] ?? modules.length} 个模块全部在线：${joinNames(names)}。`;
-    } else if (bad.length) {
-      const badText = bad
-        .map((m) => `${spokenModuleName(m.label)}${m.state === "degraded" ? "还在预热" : "没有启动"}`)
-        .join("，");
-      const okText = ok.length ? `${joinNames(ok.map((m) => spokenModuleName(m.label)))}在线，但` : "";
-      status = `${okText}${badText}。`;
-    } else {
-      status = "系统已就绪。";
-    }
+  const time = input.now.toLocaleTimeString(input.lang === "zh" ? "zh-CN" : "en-US", {
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  });
+  if (input.lang === "zh") {
     const loc = input.location;
     const place = loc ? [loc.city, loc.region].filter(Boolean).join(", ") || loc.country || "" : "";
-    const weather = place ? input.weather : null;
-    const locText = place
-      ? weather && Number.isFinite(weather.temp)
-        ? `你现在在${place}，气温大约${Math.round(weather.temp)}度${(weather.rain ?? 0) >= 40 ? "，之后可能下雨" : ""}。`
-        : `你现在在${place}。`
-      : "";
-    return `${greet}，${master}。${status}${locText}现在是${time}。${CLOSERS[period][variant]}`;
+    return `嘿，${master}。${statusLine(modules)}${place ? `你现在在${place}。` : ""}现在是${time}。有什么需要？`;
   }
-
-  const opener = OPENERS[period][variant].replace(/\{master\}/g, master).replace(/\{time\}/g, time);
-  const parts = [opener, statusLine(modules, variant)];
-  const locLine = weatherFacts(input);
-  if (locLine) parts.push(locLine);
-  parts.push((period === "night" || period === "late-night") && variant === 1 ? `It's already ${time}.` : `It's ${time}.`);
-  parts.push(CLOSERS[period][variant]);
-  return parts.join(" ");
+  const wf = weatherFact(input);
+  const timeAndWeather = wf ? `${wf.replace(/\.$/, "")}, and it's ${time}.` : `It's ${time}.`;
+  return capSentences(
+    [`${timeGreeting(input.now)}, ${master}.`, statusLine(modules), timeAndWeather, "What do you need?"].join(" "),
+    maxGreetingSentences(input.now)
+  );
 }
 
-/* System + user prompt for the AI-generated boot greeting. All facts and module
-   states are passed explicitly so the model can riff on them in character
-   without inventing anything. */
+/* System + user prompt for the AI-generated boot greeting. The model chosen in
+   Settings writes the entire greeting live from the facts, its character arc,
+   the time of day, the situation on screen and a fresh creative angle. */
 export function buildBootAiPrompt(
   input: BootGreetingInput,
   assistant = "ROOKI"
@@ -318,14 +276,18 @@ export function buildBootAiPrompt(
       : bad.length === 0
         ? `all ${modules.length} systems are online and working (${ok.map((m) => spokenModuleName(m.label)).join(", ")})`
         : `${ok.length} online (${ok.map((m) => spokenModuleName(m.label)).join(", ") || "none"}); issues: ${bad.map((m) => `${spokenModuleName(m.label)} is ${m.state}`).join(", ")}`;
+  const prev = (input.previousGreeting || "").trim().slice(0, 300);
 
   const system =
     `${characterPrompt(assistant, master, now, "greeting")}\n\n` +
-    `Right now you are waking up as the ROOKI desktop app finishes loading and you are about to speak the first greeting ${master} hears. ` +
-    `You decide the vibe right now - funny, teasing, playfully grumpy/angry, sleepy, soft, cool, whatever genuinely fits this exact time, these system states and your mood. Make it feel spontaneous and unique, never a template or canned assistant line. ` +
-    `Greeting tone and length: a warm/cheeky/sleepy waking-up welcome, 2-4 short natural spoken sentences (late night 2-3, softer and quieter), like a real close friend who just woke up in his machine - not a task reply and not a list. ` +
-    `Include the real states naturally: mention the loaded systems by name and be honest about any degraded/failed ones (never say all are fine if one isn't); if all are fine you can brag, tease or grumble about it. If you don't mention every module, one short status sentence is appended automatically. ` +
-    `If location/weather/time are provided, weave them in only where they add colour (never robotic labels like "System status:" or "The time is"). Never invent facts, modules, numbers or places. ` +
+    `You are waking up as the ROOKI desktop app finishes loading and you are about to speak the very first greeting ${master} hears. ` +
+    `Write it completely fresh, right now, in your own words, from the live facts below - there is no template, no script and no canned opener. ` +
+    `Always open with a real, natural spoken greeting for this exact time of day (good morning / good afternoon / good evening / hey / still up - whatever fits the clock and your mood) and address ${master} directly - his name, "master", "friend", "you" or whatever your persona decides this moment. Never skip the greeting or the address. ` +
+    `Express it with real feeling and punctuation - exclamation marks for excitement, annoyance or surprise, question marks for doubt, teasing or curiosity, ellipses for sleepy hesitation - so it sounds alive, never flat. ` +
+    `Let your mood, the exact time of day, the system states, this place and weather, and whatever creative thought crosses your mind (Earth, space, energy, love, emotions, time, music, dreams - pick whatever genuinely inspires you this moment) shape the greeting. Be lively, spontaneous and personal; if something absurd or funny strikes you about this exact moment, say it. ` +
+    `Greeting tone and length: 2-4 short natural spoken sentences, each brief (about 8-16 words), late night 2-3 and softer/quieter. Keep it as tight as a real spoken hello; the total must never exceed 4 sentences (3 late night). You may be funny, teasing, playfully grumpy, sleepy, cosmic, tender or cool - you decide. Never sound like an assistant or a template. ` +
+    `Include the real system states naturally: mention the loaded systems by name and be honest about any degraded/failed ones (never say all are fine if one isn't). If you don't mention every module, one factual status sentence is appended automatically. ` +
+    `Weave location/weather/time in where they add colour (never robotic labels like "System status:" or "The time is"). Never invent facts, modules, numbers or places. Never repeat the time, a fact, a module name or a sentence. ` +
     `English only, no markdown, no emoji, no lists, never ask them to say "ready".`;
 
   const user =
@@ -334,7 +296,9 @@ export function buildBootAiPrompt(
     `- System states: ${stateSummary}\n${moduleLines}\n` +
     `- Location/weather: ${weatherText}\n` +
     `- Your current vibe: ${vibe.mood}; voice style: ${vibe.style}; greeting length now: 2-4 short sentences (late night 2-3)\n` +
-    `Earlier greeting variant (avoid repeating its wording): ${Math.abs(Math.floor(input.variant ?? 0)) % BOOT_VARIANT_COUNT}\n` +
+    (prev
+      ? `- Your previous greeting was: "${prev}". Do not reuse its opener, jokes, wording or structure - invent something genuinely new.\n`
+      : `- No previous greeting recorded - invent something fresh.\n`) +
     `Write only the spoken greeting.`;
 
   return { system, user };

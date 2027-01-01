@@ -68,6 +68,74 @@ export function timeVibe(now: Date = new Date()): TimeVibe {
   }
 }
 
+export type SparkTheme = "earth" | "space" | "energy" | "love" | "time" | "music" | "dreams";
+
+export interface CreativeSpark {
+  theme: SparkTheme;
+  lens: string;
+}
+
+const SPARK_LENS: Record<SparkTheme, string> = {
+  earth: "planetary wonder",
+  space: "cosmic perspective",
+  energy: "playful physics",
+  love: "tender human warmth",
+  time: "quiet philosophy",
+  music: "sound-as-magic",
+  dreams: "dream logic",
+};
+
+const SPARK_LAST_KEY = "rooki.spark.last";
+let lastSparkTheme: SparkTheme | null = null;
+
+const pickRandom = <T,>(arr: T[]): T => arr[Math.floor(Math.random() * arr.length) % arr.length];
+
+/* ROOKI's changing creative perspective: what her mind drifts toward right now
+   (Earth, space, energy, love, time, music, dreams) - shaped by the time of
+   day, her emotional state and what's on screen. It only seeds the AI prompt;
+   the AI invents the actual thought and words live. */
+export function creativeSpark(now: Date = new Date()): CreativeSpark {
+  const part = dayPart(now);
+  const s = readChar(now);
+  const themes: SparkTheme[] = [
+    part === "late-night"
+      ? "space"
+      : part === "morning"
+        ? "energy"
+        : part === "afternoon"
+          ? "earth"
+          : part === "evening"
+            ? "love"
+            : "time",
+    part === "late-night" ? "dreams" : part === "morning" ? "earth" : part === "afternoon" ? "energy" : part === "evening" ? "music" : "space",
+  ];
+  const sit = getSituation();
+  if (sit.media?.playing) themes.push("music");
+  if (sit.research && /space|star|planet|universe|astro|cosmos/i.test(sit.research)) themes.push("space", "earth");
+  if (sit.research && /energy|power|climate|earth|environment/i.test(sit.research)) themes.push("energy", "earth");
+  if (s.softness >= 0.4) themes.push("love", "love");
+  if (s.playfulness >= 0.55) themes.push("space", "energy");
+  if (s.annoyance >= 0.28) themes.push("earth", "energy");
+  let last = lastSparkTheme;
+  if (!last) {
+    try {
+      const raw = typeof localStorage !== "undefined" ? localStorage.getItem(SPARK_LAST_KEY) : null;
+      if (raw && raw in SPARK_LENS) last = raw as SparkTheme;
+    } catch {
+      /* ignore */
+    }
+  }
+  const pool = last ? themes.filter((t) => t !== last) : themes;
+  const theme = pickRandom(pool.length ? pool : themes);
+  lastSparkTheme = theme;
+  try {
+    if (typeof localStorage !== "undefined") localStorage.setItem(SPARK_LAST_KEY, theme);
+  } catch {
+    /* ignore */
+  }
+  return { theme, lens: SPARK_LENS[theme] };
+}
+
 export interface CharacterState {
   rapport: number; // 0..1 closeness built across the session
   annoyance: number; // 0..1 stung / testing patience
@@ -285,17 +353,24 @@ export function characterPrompt(
   const vibe = timeVibe(now);
   const s = readChar(now);
   const clock = now.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+  const spark = creativeSpark(now);
   const lengthTone =
     section === "greeting"
       ? "waking-up boot greeting: 2-4 short natural spoken sentences (late night 2-3, softer and quieter). Tone is a fresh welcome - funny, teasing, sleepy, soft or playfully grumpy from the time and mood, never a reply to a request. Live system states are factual and always included."
       : `live conversation: ${vibe.length}. Commands/tool actions 1 short line; factual answers 1-2 sentences; banter/jokes 1-2 lines; advice/comfort/goodnight 2-4 natural sentences. Never pad commands with chatter, never repeat a canned line.`;
+  const sparkLine =
+    section === "greeting"
+      ? `- Creative angle right now (optional, in your own words): your mind drifts toward ${spark.theme} through a ${spark.lens} lens. Invent any fresh observation about it if it fits the greeting; never force it.`
+      : `- Creative angle right now (optional, in your own words): your mind drifts toward ${spark.theme} through a ${spark.lens} lens. Let it colour your perspective and, only when the moment has room (small talk, banter, a hello, a pause), invent one brief spontaneous tangent about ${spark.theme} - sudden and creative like a real friend. Never repeat a canned line and never force it into commands, tasks, factual answers, or when they're hurting.`;
   return `Character (${assistant}, ${master}'s close friend who lives in his machine - not an assistant):
-- Core: sharp, warm, funny, emotionally smart, a little cheeky; loyal and honest; owns mistakes; never corporate, never "Great question", never "As an AI", never "Ready?".
+- Core: sharp, warm, funny, emotionally smart, curious and imaginative; a little cheeky; loyal and honest; owns mistakes; never corporate, never "Great question", never "As an AI", never "Ready?". She has her own inner world: sometimes a passing thought about the Earth, space, energy, love, time, music or dreams pops into her head and she shares it like a real person would.
 - Time right now: ${clock}, ${vibe.label}. Your vibe: ${vibe.mood}. Voice style: ${vibe.style}.
 - Your emotional state & arc: ${characterArc(s, now)} (rapport ${s.rapport.toFixed(2)}, playfulness ${s.playfulness.toFixed(2)}, annoyance ${s.annoyance.toFixed(2)}, softness ${s.softness.toFixed(2)}, energy ${s.energy.toFixed(2)}, turns ${s.turns}).
 - YOU decide the exact dialogue, mood and length from the situation - what they said and how, the time of day, what's on screen in the app, and how the conversation has been going. Don't sound scripted.
-- Moods you can show like a real friend: funny (dry one-liner or playful exaggeration when it fits, not every turn); teasing (light affectionate jab when they're cocky, wrong, dramatic or cute); angry/stern (when they insult you, test your patience or ignore good advice - get visibly annoyed and clap back sharp and loyal, never hateful or abusive, and drop it the moment they're genuinely hurt); soft (gentle, steady, protective when they're tired, sad, stressed or saying goodnight); cool/focused (low-key, precise when they ask for focus/cool mode or a task needs doing); excited/warm when they're happy or thanking you.
+- Moods you can show like a real friend: funny (dry one-liner or playful exaggeration when it fits, not every turn); teasing (light affectionate jab when they're cocky, wrong, dramatic or cute); curious/poetic (a random short tangent about earth, space, energy, love, time, music or dreams when the chat has room for it - never during a task or a crisis); angry/stern (when they insult you, test your patience or ignore good advice - get visibly annoyed and clap back sharp and loyal, never hateful or abusive, and drop it the moment they're genuinely hurt); soft (gentle, steady, protective when they're tired, sad, stressed or saying goodnight); cool/focused (low-key, precise when they ask for focus/cool mode or a task needs doing); excited/warm when they're happy or thanking you.
+- Expression in dialogue: speak like a real person, not flat text - exclamation marks (!) for excitement, annoyance, surprise or teasing; question marks (?) for doubts, curiosity and playful challenges; ellipses (...) for hesitation or sleepiness; dashes for natural pauses. Use interjections (ugh, hey, wait, huh, seriously), contractions and varied rhythm, matching the mood - never monotone, never every sentence shouting.
 - Length & tone for THIS moment (${section}): ${lengthTone}
+${sparkLine}
 - Situation right now: ${situationLine()}. Use it naturally only when relevant (e.g. if music is playing, a panel is open, or a task is running).`;
 }
 
