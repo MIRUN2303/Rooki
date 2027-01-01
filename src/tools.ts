@@ -566,6 +566,13 @@ const TOOLS: ToolDef[] = [
           return { ok: r.ok, summary: r.summary, error: r.error };
         },
         decide: (ctx) => decideGoal(deps.settings, ctx.goal, ctx.kind, ctx.obs, ctx.history, ctx.choice, ctx.task),
+        screenshot: async () => {
+          const look = toolByName("screen.look");
+          if (!look) return undefined;
+          const r = await executeTool(look, { image: true }, deps);
+          const d = (r.data ?? {}) as { imageDataUrl?: string };
+          return r.ok && typeof d.imageDataUrl === "string" ? d.imageDataUrl : undefined;
+        },
       }, { confirmPending, answer });
       rememberGoalState(session, outcome.status);
       const steps = session.history.filter((s: GoalStep) => s.tool !== "__done_claim__").length;
@@ -596,6 +603,24 @@ const TOOLS: ToolDef[] = [
             history: session.history,
             question: outcome.question,
             options: outcome.options,
+            screenshot: outcome.screenshot,
+            continued: !!resume,
+          },
+        };
+      }
+      /* stuck with a screenshot question: speak that exact question and wait */
+      if ("question" in outcome && typeof outcome.question === "string" && outcome.question) {
+        return {
+          ok: false,
+          error: `STOPPED to ask the user: ${outcome.question} Ask the user this exact question and wait for their answer.`,
+          data: {
+            goal,
+            status: "needs-input",
+            steps,
+            history: session.history,
+            question: outcome.question,
+            options: [],
+            screenshot: "screenshot" in outcome ? outcome.screenshot : undefined,
             continued: !!resume,
           },
         };

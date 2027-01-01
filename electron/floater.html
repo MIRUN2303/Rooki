@@ -127,9 +127,9 @@
   .mini-icon-btn:active { transform: scale(0.95); }
   .mini-drop svg { transition: transform 0.2s ease; }
   .minicard.open .mini-drop svg { transform: rotate(180deg); }
-  /* stop control: only shown while a task is actually running */
+  /* stop control: always available (ready and while a task is running) */
   .mini-stop {
-    display: none;
+    display: grid;
     color: #fb7185;
     background: rgba(251, 113, 133, 0.12);
     border-color: rgba(251, 113, 133, 0.42);
@@ -139,7 +139,6 @@
     background: rgba(251, 113, 133, 0.24);
     box-shadow: 0 0 0 1px rgba(251, 113, 133, 0.55), 0 6px 16px -8px rgba(251, 113, 133, 0.8);
   }
-  .minicard.running .mini-stop { display: grid; }
 
   /* mic + live audio wave rings */
   .mini-mic-wrap {

@@ -2056,6 +2056,11 @@ export default function App() {
       const r = lastResearchRef.current;
       if (r) extra = { stats: r.stats, sources: r.sources };
     }
+    /* a stuck computer task attaches its current screen to the asking message */
+    const shotRun = runs.find(
+      (r) => r.tool === "computer.use" && r.data && typeof (r.data as { screenshot?: unknown }).screenshot === "string"
+    );
+    if (shotRun) extra = { ...extra, image: (shotRun.data as { screenshot: string }).screenshot };
 
     if (kind === "reply") {
       if (response.trim()) answer(response, emo);
@@ -2159,8 +2164,8 @@ export default function App() {
 
   /* a fast-bind confirmation: chat bubble + queued voice (joins the native
      queue — never cuts the in-flight answer), phase state untouched */
-  const quickReply = (text: string) => {
-    pushMsg({ role: "ai", text, accent: STATE_COLORS.speaking.accent });
+  const quickReply = (text: string, image?: string) => {
+    pushMsg({ role: "ai", text, accent: STATE_COLORS.speaking.accent, ...(image ? { image } : {}) });
     floatConversation(lastUserRef.current, text, "speaking");
     if (speakOn) {
       resetRecord(); /* don't mix own confirmation into the next user utterance */
@@ -2210,6 +2215,11 @@ export default function App() {
         choice?: string;
         task?: GoalTaskContext;
       }) => decideGoal(settings, ctx.goal, ctx.kind, ctx.obs, ctx.history, ctx.choice, ctx.task),
+      screenshot: async () => {
+        const r = await executeTool(toolByName("screen.look") as ToolDef, { image: true }, deps());
+        const d = (r.data ?? {}) as { imageDataUrl?: string };
+        return r.ok && typeof d.imageDataUrl === "string" ? d.imageDataUrl : undefined;
+      },
     };
   };
 
@@ -2226,7 +2236,13 @@ export default function App() {
       const opts = out.options.length
         ? " " + out.options.map((o, i) => `${String.fromCharCode(65 + i)}: ${o}`).join(", ") + "."
         : "";
-      quickReply(`${out.question}${opts}`);
+      quickReply(`${out.question}${opts}`, out.screenshot);
+      return;
+    }
+    if ((out.status === "failed" || out.status === "stopped") && out.question) {
+      /* keep the paused session so the user's guidance resumes this task */
+      window.rookiDesktop?.notify({ text: out.question });
+      quickReply(out.question, out.screenshot);
       return;
     }
     goalRef.current = null;
@@ -2915,18 +2931,16 @@ export default function App() {
             <path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
           </svg>
         </button>
-        {(phase === "thinking" || phase === "researching" || phase === "speaking") && (
-          <button
-            className="icon-btn stop-task"
-            onClick={() => stopTaskRef.current()}
-            title="stop task"
-            aria-label="stop task"
-          >
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-              <rect x="4" y="4" width="8" height="8" rx="1.6" fill="currentColor" />
-            </svg>
-          </button>
-        )}
+        <button
+          className="icon-btn stop-task"
+          onClick={() => stopTaskRef.current()}
+          title="stop task"
+          aria-label="stop task"
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+            <rect x="4" y="4" width="8" height="8" rx="1.6" fill="currentColor" />
+          </svg>
+        </button>
         {window.rookiDesktop && (
           <>
             <button

@@ -39,6 +39,8 @@ export interface GoalPending {
 export interface GoalQuestion {
   question: string;
   options: string[];
+  /* free-form guidance expected (bot got stuck) - any non-cancel reply resumes */
+  openEnded?: boolean;
 }
 
 export interface GoalSeriesDone {
@@ -95,15 +97,17 @@ export interface GoalIO {
   }) => Promise<GoalDecision>;
   onEvent?: (text: string) => void;
   maxSteps?: number;
+  /* current-screen JPEG data URL attached when the task stops to ask the user */
+  screenshot?: () => Promise<string | undefined>;
 }
 
 export type GoalOutcome =
   | { status: "done"; summary: string; steps: number }
   | { status: "needs-confirm"; action: GoalAction; reason: string }
-  | { status: "needs-input"; question: string; options: string[]; steps: number }
+  | { status: "needs-input"; question: string; options: string[]; steps: number; screenshot?: string }
   | { status: "cancelled"; summary: string; steps: number }
-  | { status: "failed"; summary: string; steps: number }
-  | { status: "stopped"; summary: string; steps: number };
+  | { status: "failed"; summary: string; steps: number; question?: string; screenshot?: string }
+  | { status: "stopped"; summary: string; steps: number; question?: string; screenshot?: string };
 
 const activeGoals = new Set<GoalSession>();
 
@@ -206,7 +210,8 @@ export function isTaskAnswer(raw: string, asked: GoalQuestion | null | undefined
     .toLowerCase()
     .replace(/[.!?,]+$/g, "")
     .replace(/\s+/g, " ");
-  if (!t || t.length > 90) return false;
+  if (!t || t.length > (asked.openEnded ? 240 : 90)) return false;
+  if (asked.openEnded) return true;
   const words = t.split(" ");
   const opts = (asked.options ?? []).map((o) => String(o).trim().toLowerCase()).filter(Boolean);
   for (let i = 0; i < opts.length; i++) {
@@ -590,12 +595,33 @@ async function runGoalLoop(
   let taskStart = series?.taskStart ?? 0;
   const actionCount = () => session.history.filter((s) => s.tool !== "__done_claim__").length;
   const currentTask = () => (series ? series.tasks[series.current] ?? session.goal : session.goal);
-  const taskFailed = (reason: string): GoalOutcome => {
+  const captureScreen = async (): Promise<string | undefined> => {
+    try {
+      if (session.cancelled) return undefined;
+      return await io.screenshot?.();
+    } catch {
+      return undefined;
+    }
+  };
+  /* stuck: attach the live screen and ask the user instead of a blind retry loop */
+  const stuck = async (
+    reason: string,
+    status: "failed" | "stopped" = "failed",
+    summary?: string
+  ): Promise<GoalOutcome> => {
+    const screenshot = await captureScreen();
+    const question = `I got stuck: ${reason}. Here is the screen right now - tell me what to do next and I'll continue.`;
+    session.asked = { question, options: [], openEnded: true };
+    return { status, summary: summary ?? reason, steps: session.history.length, question, screenshot };
+  };
+  const taskFailed = (reason: string, status: "failed" | "stopped" = "failed"): Promise<GoalOutcome> => {
     const part = series ? `part ${series.current + 1}/${series.tasks.length} ("${currentTask()}") ` : "";
     const done = series?.completed.length
       ? ` Completed before that: ${series.completed.map((c, i) => `${i + 1}) ${c.task}`).join(", ")}.`
       : "";
-    return { status: "failed", summary: `${part ? `The task series stopped: ${part}${reason}` : reason}.${done}`, steps: session.history.length };
+    const summary = `${part ? `The task series stopped: ${part}${reason}` : reason}.${done}`;
+    const qReason = series ? `part ${series.current + 1}/${series.tasks.length} (${currentTask()}) - ${reason}` : reason;
+    return stuck(qReason, status, summary);
   };
   const perTaskCap = series ? Math.min(maxSteps, 14) : maxSteps;
   while (actionCount() < maxSteps) {
@@ -626,7 +652,7 @@ async function runGoalLoop(
     } else {
       /* a blind screen can still start the task (app.open / browser.navigate) */
       if (emptyObs >= 1) {
-        return { status: "failed", summary: "I can't read the screen right now.", steps: session.history.length };
+        return stuck("I can't read the screen right now.");
       }
       emptyObs++;
     }
@@ -658,14 +684,16 @@ async function runGoalLoop(
         }
         const reason = `I kept asking the same question after you answered "${lastAnswer}", so I stopped instead of looping`;
         if (series) return taskFailed(reason);
-        return { status: "failed", summary: reason + ".", steps: session.history.length };
+        return stuck(reason);
       }
+      const screenshot = await captureScreen();
       session.asked = { question: decision.question, options: decision.options };
       return {
         status: "needs-input",
         question: decision.question,
         options: decision.options,
         steps: session.history.length,
+        screenshot,
       };
     }
 
@@ -677,11 +705,7 @@ async function runGoalLoop(
         continue; /* top of loop observes a fresh screen and asks the AI again */
       }
       if (series) return taskFailed(decision.reason || "the step could not be completed");
-      return {
-        status: "failed",
-        summary: decision.reason || "The step could not be completed.",
-        steps: session.history.length,
-      };
+      return stuck(decision.reason || "the step could not be completed");
     }
     if (decision.type === "done") {
       if (!observationContains(obs, decision.evidence)) {
@@ -733,11 +757,7 @@ async function runGoalLoop(
       stagnant++;
       if (stagnant >= 2) {
         if (series) return taskFailed("the last action made no visible change and the AI kept repeating it");
-        return {
-          status: "failed",
-          summary: "The last action made no visible change and the AI kept repeating it, so I stopped.",
-          steps: session.history.length,
-        };
+        return stuck("the last action made no visible change and the AI kept repeating it");
       }
       choice = "The previous action produced no visible change on the screen. Do not repeat it; choose a different action or ask the user.";
       emit("That step changed nothing - trying a different action.");
@@ -769,17 +789,17 @@ async function runGoalLoop(
   }
 
   if (series) {
-    return {
-      status: "stopped",
-      summary: `Stopped after ${maxSteps} steps while on part ${series.current + 1}/${series.tasks.length} ("${currentTask()}"); ${series.completed.length} part(s) already done.`,
-      steps: session.history.length,
-    };
+    return stuck(
+      `I did not finish part ${series.current + 1}/${series.tasks.length} (${currentTask()}) after ${maxSteps} steps`,
+      "stopped",
+      `Stopped after ${maxSteps} steps while on part ${series.current + 1}/${series.tasks.length} ("${currentTask()}"); ${series.completed.length} part(s) already done.`
+    );
   }
-  return {
-    status: "stopped",
-    summary: `Stopped after ${maxSteps} steps without finishing.`,
-    steps: session.history.length,
-  };
+  return stuck(
+    `I did not finish after ${maxSteps} steps`,
+    "stopped",
+    `Stopped after ${maxSteps} steps without finishing.`
+  );
 }
 
 /* -------- model decision (compact prompt for small local models) -------- */

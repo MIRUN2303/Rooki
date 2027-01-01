@@ -608,13 +608,16 @@ assert(retryOut.status === "done" && retryDecides === 2 && retryObserves >= 2, "
 /* task continuation + asking the user before deciding */
 let answerChoice: string | undefined;
 const askSession = { goal: "buy headphones", kind: "computer" as const, history: [], pending: null, cancelled: false };
+const askShot = "data:image/jpeg;base64,ASKSHOT";
 const askOut = await gl.runGoal(askSession, {
   observe: async () => ({ activeWindow: "Store", text: "Store", elements: [] }),
   act: async () => ({ ok: true }),
   decide: async () => ({ type: "ask" as const, question: "Which one should I pick?", options: ["Black", "White"] }),
+  screenshot: async () => askShot,
 });
 const askInfo = askOut.status === "needs-input" ? askOut : null;
 assert(!!askInfo && askInfo.question === "Which one should I pick?" && askInfo.options.length === 2, "goal stops and asks the user when it needs a choice");
+assert(askInfo.screenshot === askShot, "asking the user attaches the current screen");
 assert(askSession.asked?.question === "Which one should I pick?", "question stored on the session");
 gl.rememberGoalState(askSession, askOut.status);
 const recalled = gl.recallGoalState();
@@ -684,23 +687,31 @@ assert(cappedOut.status === "stopped" && cappedSteps === 3, "step cap still stop
 /* a repeated no-op action is nudged once then stopped instead of looping to the cap */
 let repeatActs = 0;
 let repeatChoices = 0;
-const repeatOut = await gl.runGoal(
-  { goal: "open google map in chrome", kind: "computer" as const, history: [], pending: null, cancelled: false },
-  {
-    observe: async () => ({ activeWindow: "Chrome", text: "New Tab", elements: [] }),
-    act: async () => {
-      repeatActs++;
-      return { ok: true };
-    },
-    decide: async (ctx) => {
-      if (ctx.choice) repeatChoices++;
-      return { type: "act" as const, action: { tool: "app.open", args: { name: "google map in chrome" } } };
-    },
-  }
-);
+const stuckShot = "data:image/jpeg;base64,STUCKSHOT";
+const repeatSession = { goal: "open google map in chrome", kind: "computer" as const, history: [], pending: null, cancelled: false };
+const repeatOut = await gl.runGoal(repeatSession, {
+  observe: async () => ({ activeWindow: "Chrome", text: "New Tab", elements: [] }),
+  act: async () => {
+    repeatActs++;
+    return { ok: true };
+  },
+  decide: async (ctx) => {
+    if (ctx.choice) repeatChoices++;
+    return { type: "act" as const, action: { tool: "app.open", args: { name: "google map in chrome" } } };
+  },
+  screenshot: async () => stuckShot,
+});
 assert(
   repeatOut.status === "failed" && repeatActs === 1 && repeatChoices === 1 && repeatOut.steps === 1,
   "repeated no-op step is nudged once and stopped without looping"
+);
+assert(
+  repeatOut.status === "failed" && !!repeatOut.question && repeatOut.screenshot === stuckShot,
+  "stuck task attaches its screenshot and asks the user"
+);
+assert(
+  !!repeatSession.asked?.openEnded && gl.isTaskAnswer("click the paperclip icon on the right", repeatSession.asked),
+  "free-form guidance replies resume a stuck task question"
 );
 
 /* a series of tasks runs one part at a time: each part is verified done before the next starts */
