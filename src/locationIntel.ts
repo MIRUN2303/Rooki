@@ -5,6 +5,7 @@
 
 import { webSearch } from "./research";
 import { photonSearch, photonReverse } from "./location";
+import { correctSpelling } from "./typo";
 
 export interface ResolvedPlace {
   name: string;
@@ -225,6 +226,7 @@ async function nominatimCandidates(query: string): Promise<GeoCandidate[]> {
 }
 
 export async function suggest(query: string, cityHint?: string): Promise<ResolvedPlace[]> {
+  query = correctSpelling(query);
   const ck = `suggest:${normalize(query)}:${normalize(cityHint || "")}`;
   const cached = cacheGet(ck, "suggested");
   if (cached) return cached;

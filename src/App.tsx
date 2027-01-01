@@ -29,6 +29,7 @@ import {
   retargetMic,
 } from "./voice";
 import { transcribe } from "./stt";
+import { correctSpelling } from "./typo";
 import {
   detectIntent,
   researchFollowUp,
@@ -2718,7 +2719,9 @@ export default function App() {
     return false;
   };
 
-  const send = (raw: string) => {
+  const send = (input: string) => {
+    /* fix mistyped words against command words + remembered places/names */
+    const raw = correctSpelling(input);
     const lang: Lang = /[\u4e00-\u9fa5]/.test(raw) ? "zh" : "en";
     langRef.current = lang;
     lastUserRef.current = raw;

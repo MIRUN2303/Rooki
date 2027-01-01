@@ -1185,4 +1185,13 @@ try {
   localStorage.removeItem("rooki.location.v1");
 }
 
+/* ---- typo correction uses command words + memory vocabulary ---- */
+const typo = await import("../src/typo");
+assert(typo.correctSpelling("what is the wether tommorow") === "what is the weather tomorrow", "common command typos corrected");
+assert(typo.correctSpelling("weather in new york") === "weather in new york", "known words untouched");
+mem.upsertMemory("fact", "Favorite place: Marina Beach (13.0500, 80.2824)", { category: "location", key: "favorite_marina_beach" });
+assert(typo.memoryVocabulary().includes("marina") && typo.memoryVocabulary().includes("beach"), "remembered places feed the vocabulary");
+assert(typo.correctSpelling("directions to marina bech") === "directions to marina beach", "mistyped remembered place corrected");
+assert(typo.correctSpelling("open xyzzyq") === "open xyzzyq", "unrecognized word left alone");
+
 console.log("selfcheck OK");

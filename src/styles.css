@@ -6740,7 +6740,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .map-stage {
   position: relative;
   flex: 1 1 0;
-  min-height: 200px;
+  min-height: 140px;
   width: 100%;
   display: flex;
   flex-direction: column;
@@ -6750,7 +6750,7 @@ button { -webkit-tap-highlight-color: transparent; }
   flex: 1 1 0;
   width: 100%;
   height: 100%;
-  min-height: 160px;
+  min-height: 120px;
   position: relative;
   z-index: 0;
   isolation: isolate;
@@ -6908,20 +6908,11 @@ button { -webkit-tap-highlight-color: transparent; }
   50% { opacity: 0.5; }
 }
 
-/* Location Card - floating over the bottom of the map */
+/* Location Card - docked below the map, never covers it */
 .map-location-card {
-  position: absolute;
-  left: 8px;
-  right: 8px;
-  bottom: 8px;
-  z-index: 25;
+  flex-shrink: 0;
   background: linear-gradient(160deg, rgba(15, 15, 25, 0.94), rgba(8, 10, 16, 0.92));
-  backdrop-filter: blur(16px) saturate(140%);
-  border: 1px solid rgba(167, 139, 250, 0.3);
-  border-radius: 12px;
-  box-shadow:
-    0 12px 26px -12px rgba(0, 0, 0, 0.75),
-    0 0 0 1px rgba(167, 139, 250, 0.1) inset;
+  border-top: 1px solid rgba(167, 139, 250, 0.3);
   overflow: hidden;
   animation: location-card-enter 0.3s var(--ease-spring);
 }
@@ -6935,7 +6926,7 @@ button { -webkit-tap-highlight-color: transparent; }
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  padding: 9px 12px 6px;
+  padding: 7px 10px 5px;
   border-bottom: 1px solid rgba(167, 139, 250, 0.12);
 }
 
@@ -7022,9 +7013,19 @@ button { -webkit-tap-highlight-color: transparent; }
 /* Action Buttons */
 .location-actions {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 6px;
-  padding: 8px 12px 10px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  padding: 6px 8px 8px;
+}
+.map-location-card .action-btn {
+  gap: 4px;
+  padding: 5px 4px;
+  font-size: 10px;
+}
+.map-location-card .action-btn svg {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
 }
 
 .action-btn {

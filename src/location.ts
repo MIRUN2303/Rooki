@@ -10,6 +10,8 @@
  *     and the caller allows it. Never silently substituted for a device fix.
  */
 
+import { correctSpelling } from "./typo";
+
 export interface LocationContext {
   name: string;           // Display name (e.g., "Tiruppur, Tamil Nadu, India")
   city: string;           // City / town
@@ -860,6 +862,8 @@ export async function setLocation(loc: Omit<LocationContext, "updatedAt">): Prom
 }
 
 export async function searchLocation(query: string): Promise<GeocodeResult[]> {
+  const fixed = correctSpelling(query);
+  if (fixed !== query) query = fixed;
   let res = await nominatimSearch(query);
   if (res.length) return res;
   /* transcription often mangles the spelling ("eiffel towr" -> "Eiffel Tower").
