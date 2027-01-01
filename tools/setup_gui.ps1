@@ -259,7 +259,7 @@ $sumLbl.ForeColor = [System.Drawing.Color]::FromArgb(255, 210, 140)
 $form.Controls.Add($sumLbl)
 
 $note = New-Object System.Windows.Forms.Label
-$note.Text = "After setup: open ROOKI, go to Settings and connect either a Google Gemini API key or your local model server (e.g. Ollama at http://127.0.0.1:11434). That is the only manual step."
+$note.Text = "After setup: open ROOKI, go to Settings and connect YOUR OWN model - either your Google Gemini API key or your own local model server (e.g. Ollama running on your PC at http://127.0.0.1:11434). Nothing is bundled or shared."
 $note.Location = New-Object System.Drawing.Point(18, 374)
 $note.Size = New-Object System.Drawing.Size(736, 32)
 $note.ForeColor = [System.Drawing.Color]::FromArgb(160, 180, 215)
@@ -447,7 +447,7 @@ function Install-Everything {
         $btnClose.Enabled = $true
         $btnClose.Text = "Close"
         $ans = [System.Windows.Forms.MessageBox]::Show(
-            "Setup is complete.`n`nROOKI is on your Desktop. Open it, go to Settings and connect your Google Gemini API key or local model server (Ollama).`n`nLaunch ROOKI now?",
+            "Setup is complete.`n`nROOKI is on your Desktop. Open it, go to Settings and connect your own Google Gemini API key or your own local model server (Ollama).`n`nLaunch ROOKI now?",
             "ROOKI Setup",
             [System.Windows.Forms.MessageBoxButtons]::YesNo,
             [System.Windows.Forms.MessageBoxIcon]::Information

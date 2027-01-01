@@ -1423,7 +1423,7 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
       answer(
         lang === "zh"
           ? "我现在没接模型，聊不了——去设置里填 API Key 就能正常对话了。"
-          : "I'm not connected to a model right now, so I can't really chat — add an API key in Settings and I'll actually answer."
+          : "I'm not connected to a model right now, so I can't really chat - connect your own local model server or add an API key in Settings and I'll actually answer."
       );
       return;
     }

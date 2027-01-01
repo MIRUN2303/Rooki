@@ -98,10 +98,11 @@ const PERM_KEY = "rooki.permanent.v1";
 
 export const DEFAULT_SETTINGS: Settings = {
   assistantName: "rooki",
-  masterName: "mirun",
+  masterName: "master",
   memoryOn: true,
   providers: {
-    ollama: { key: "", model: "qwen3.5:2b-q4_K_M", baseUrl: "http://127.0.0.1:11434/v1" },
+    /* no model is selected until the user connects their own local server */
+    ollama: { key: "", model: "", baseUrl: "http://127.0.0.1:11434/v1" },
     groq: { key: "", model: "openai/gpt-oss-120b" },
     gemini: { key: "", model: "gemini-3.5-flash-lite" },
   },

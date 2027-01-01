@@ -82,7 +82,7 @@ cd Rooki
 setup.cmd
 ```
 
-`setup.cmd` opens a window listing what is already on your PC and what needs downloading (Node, Electron/Vite packages, Playwright Chromium, FFmpeg, Python venv + TinyASR model), waits for your approval, then installs everything inside the project folder and creates the **ROOKI** desktop shortcut. After setup, open ROOKI and in **Settings** connect either your **Google Gemini API key** or a **local model server** (e.g. Ollama at `http://127.0.0.1:11434`). That is the only manual step.
+`setup.cmd` opens a window listing what is already on your PC and what needs downloading (Node, Electron/Vite packages, Playwright Chromium, FFmpeg, Python venv + TinyASR model), waits for your approval, then installs everything inside the project folder and creates the **ROOKI** desktop shortcut. After setup, open ROOKI and in **Settings** connect **your own** model: either your own **Google Gemini API key** or **your own local model server** (e.g. Ollama running on your PC at `http://127.0.0.1:11434`). No server, key or account is bundled or shared — each user connects their own. That is the only manual step.
 
 > CLI-only alternative (no window): `setup.cmd -Check` prints the detection report; `npm install`, `npx playwright install chromium`, and `powershell -ExecutionPolicy Bypass -File tools\setup.ps1` do the same steps manually.
 

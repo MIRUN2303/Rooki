@@ -151,6 +151,14 @@ assert(!tl.isChartReference("Chart of India"), "short fresh subject without modi
 /* ---- active model selection switches provider order ---- */
 const pv = await import("../src/providers");
 assert(pv.providerOrder(mem.DEFAULT_SETTINGS)[0] === "ollama", "default order starts with local Ollama");
+assert(!pv.anyProviderConfigured(mem.DEFAULT_SETTINGS), "fresh install starts with no provider connected");
+assert(
+  pv.providerConfigured(
+    { ...mem.DEFAULT_SETTINGS, providers: { ...mem.DEFAULT_SETTINGS.providers, ollama: { key: "", model: "my-model", baseUrl: "http://127.0.0.1:11434/v1" } } },
+    "ollama"
+  ),
+  "local model becomes ready once the user picks their own model"
+);
 const withGeminiKey = {
   ...mem.DEFAULT_SETTINGS,
   activeProvider: "gemini" as const,

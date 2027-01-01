@@ -73,7 +73,8 @@ export function effectiveModel(s: Settings, id: ProviderId): string {
 export function providerConfigured(s: Settings, id: ProviderId): boolean {
   const cfg = providerCfg(s, id);
   if (PROVIDER_INFO[id].requiresKey) return !!cfg.key.trim();
-  return !!effectiveModel(s, id);
+  /* local server counts as connected only after the user picks/types a model */
+  return !!cfg.model.trim();
 }
 
 export function anyProviderConfigured(s: Settings): boolean {

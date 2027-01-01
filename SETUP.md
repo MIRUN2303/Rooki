@@ -68,7 +68,7 @@ A setup window opens and checks your PC first:
 - **Missing** items are listed with what will be downloaded/installed and the approximate size. Nothing runs until you click **Install / Setup**.
 - Everything is provisioned inside the project folder (`tools\node`, `tools\venv`, `tools\models`, `tools\uv`, `tools\cache`). Portable Node/uv are used when the system has none, so no admin rights are needed.
 - At the end it creates the **ROOKI** desktop shortcut (with the ROOKI icon) and offers to launch the app.
-- **Only manual step after setup:** open ROOKI → Settings → connect your **Google Gemini API key** or local model server (Ollama default `http://127.0.0.1:11434`).
+- **Only manual step after setup:** open ROOKI → Settings → connect **your own** model: your own **Google Gemini API key** or **your own local model server** (Ollama running on your PC, default `http://127.0.0.1:11434`). No server, key or account is bundled or shared by the project.
 
 Run `setup.cmd -Check` to print the detection report without installing anything.
 

@@ -67,11 +67,13 @@ export default function SettingsModal({ open, settings, onChange, onClose, onCle
     if (!open) return;
     setTests({});
     setNotes({});
-    /* live model lists per configured provider (silent) */
+    /* live model lists: detect a local server even before a model is chosen */
     for (const id of PROVIDER_ORDER) {
-      if (!providerConfigured(settings, id)) continue;
+      if (PROVIDER_INFO[id].requiresKey && !providerConfigured(settings, id)) continue;
       fetchModelsFor(settings, id).then((live) => {
-        if (live.length) setModelLists((prev) => ({ ...prev, [id]: live }));
+        if (!live.length) return;
+        setModelLists((prev) => ({ ...prev, [id]: live }));
+        if (!settings.providers[id].model.trim()) setProvider(id, { model: live[0] });
       });
     }
   }, [open]);
