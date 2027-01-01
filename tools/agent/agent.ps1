@@ -922,6 +922,22 @@ switch ($tool) {
   "browser.open" {
     $url = "$($args_.url)".Trim()
     if ($url -notmatch '^https?://') { Fail "bad url" $false }
+    $want = "$($args_.browser)".Trim().ToLower()
+    if ($want) {
+      $map = @{
+        chrome = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe", "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe")
+        brave = @("$env:ProgramFiles\BraveSoftware\Brave-Browser\Application\brave.exe", "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\Application\brave.exe")
+        edge = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe")
+        firefox = @("$env:ProgramFiles\Mozilla Firefox\firefox.exe", "${env:ProgramFiles(x86)}\Mozilla Firefox\firefox.exe")
+        opera = @("$env:LOCALAPPDATA\Programs\Opera\opera.exe", "$env:ProgramFiles\Opera\opera.exe")
+        vivaldi = @("$env:LOCALAPPDATA\Vivaldi\Application\vivaldi.exe", "$env:ProgramFiles\Vivaldi\Application\vivaldi.exe")
+        chromium = @("$env:LOCALAPPDATA\Chromium\Application\chrome.exe", "$env:ProgramFiles\Chromium\Application\chrome.exe")
+      }
+      $exe = @($map[$want]) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+      if (-not $exe) { Fail "browser '$want' not found on this system" $false }
+      Start-Process $exe $url
+      Out-J ([ordered]@{ ok = $true; data = [ordered]@{ action = "opened"; browser = $want; url = $url } })
+    }
     $brave = @(
       "$env:ProgramFiles\BraveSoftware\Brave-Browser\Application\brave.exe",
       "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\Application\brave.exe"

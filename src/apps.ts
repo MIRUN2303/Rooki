@@ -6,6 +6,95 @@ export interface AppCommand {
   args: Record<string, unknown>;
 }
 
+export interface BrowserCommand {
+  url: string;
+  browser?: string;
+}
+
+const WEB_SITES: Record<string, string> = {
+  google: "https://www.google.com",
+  "google map": "https://www.google.com/maps",
+  "google maps": "https://www.google.com/maps",
+  maps: "https://www.google.com/maps",
+  youtube: "https://www.youtube.com",
+  "youtube music": "https://music.youtube.com",
+  gmail: "https://mail.google.com",
+  "google drive": "https://drive.google.com",
+  "google docs": "https://docs.google.com",
+  "google sheets": "https://docs.google.com/spreadsheets",
+  "google translate": "https://translate.google.com",
+  "google calendar": "https://calendar.google.com",
+  "google photos": "https://photos.google.com",
+  "google keep": "https://keep.google.com",
+  whatsapp: "https://web.whatsapp.com",
+  instagram: "https://www.instagram.com",
+  facebook: "https://www.facebook.com",
+  twitter: "https://x.com",
+  x: "https://x.com",
+  spotify: "https://open.spotify.com",
+  netflix: "https://www.netflix.com",
+  amazon: "https://www.amazon.in",
+  flipkart: "https://www.flipkart.com",
+  reddit: "https://www.reddit.com",
+  linkedin: "https://www.linkedin.com",
+  github: "https://github.com",
+  stackoverflow: "https://stackoverflow.com",
+  wikipedia: "https://www.wikipedia.org",
+  chatgpt: "https://chatgpt.com",
+  gemini: "https://gemini.google.com",
+};
+
+const BROWSER_ALIASES: Record<string, string> = {
+  chrome: "chrome",
+  "google chrome": "chrome",
+  brave: "brave",
+  edge: "edge",
+  "microsoft edge": "edge",
+  firefox: "firefox",
+  opera: "opera",
+  vivaldi: "vivaldi",
+  chromium: "chromium",
+};
+
+/* Fast bind for "open google maps in chrome" / "open youtube" / "open
+   site.com in brave". Installed desktop apps ("open notepad") return null. */
+export function parseBrowserPhrase(raw: string): BrowserCommand | null {
+  const s = String(raw ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/^(?:please|hey rooki|rooki|can you|could you|would you)\s+/, "")
+    .replace(/[.!?]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!s) return null;
+  const prepped = s.replace(/^(?:show|give)\s+me\s+/, "open ");
+
+  let target = "";
+  let browser: string | undefined;
+  const inBrowser =
+    /^(?:open|launch|start|go\s+to)\s+(?:the\s+)?(.+?)\s+(?:in|on|using|with)\s+(?:the\s+)?(google\s+chrome|microsoft\s+edge|chrome|brave|edge|firefox|opera|vivaldi|chromium|web\s+browser|browser)(?:\s+browser)?$/.exec(prepped);
+  if (inBrowser) {
+    target = inBrowser[1].trim();
+    browser = BROWSER_ALIASES[inBrowser[2]];
+  } else {
+    const m = /^(?:open|launch|start|go\s+to)\s+(?:the\s+)?(.+)$/.exec(prepped);
+    if (!m) return null;
+    target = m[1].trim().replace(/\s+(?:website|site|web\s*page|page)$/, "").trim();
+  }
+  if (!target) return null;
+  if (/^https?:\/\//.test(target)) return { url: target, ...(browser ? { browser } : {}) };
+  if (/^[\w-]+\.(?:com|org|net|io|ai|dev|co|in|uk|app|gg|tv|me|gov|edu)(?:\/\S*)?$/.test(target)) {
+    return { url: `https://${target}`, ...(browser ? { browser } : {}) };
+  }
+  const key = target.replace(/^the\s+/, "").replace(/\s+/g, " ").trim();
+  const direct = WEB_SITES[key];
+  if (direct) return { url: direct, ...(browser ? { browser } : {}) };
+  if (browser) {
+    return { url: `https://www.google.com/search?q=${encodeURIComponent(target)}`, browser };
+  }
+  return null;
+}
+
 const PANELS = new Set([
   "research", "images", "image", "calendar", "scheduler", "schedule", "map", "settings",
   "chart", "charts", "media", "player", "tab", "tabs", "panel", "panels", "window",

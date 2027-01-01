@@ -332,8 +332,9 @@ export async function runGoal(
   }
 
   /* re-read the screen and ask the AI again when it returns an unusable
-     decision — bounded so a broken model can never loop forever */
+     decision - bounded so a broken model can never loop forever */
   let decideRetries = 0;
+  let stagnant = 0;
   while (session.history.length < maxSteps) {
     if (session.cancelled) {
       return { status: "cancelled", summary: "Stopped.", steps: session.history.length };
@@ -396,6 +397,26 @@ export async function runGoal(
         steps: session.history.length,
       };
     }
+
+    /* a weak model can repeat the same action that changed nothing: nudge it
+       once, then stop instead of burning the whole step budget on a loop */
+    const prev = session.history[session.history.length - 1];
+    const actSig = decision.action.tool + ":" + JSON.stringify(decision.action.args ?? {});
+    const prevSig = prev ? prev.tool + ":" + JSON.stringify(prev.args ?? {}) : "";
+    if (prev && !prev.seen && actSig === prevSig) {
+      stagnant++;
+      if (stagnant >= 2) {
+        return {
+          status: "failed",
+          summary: "The last action made no visible change and the AI kept repeating it, so I stopped.",
+          steps: session.history.length,
+        };
+      }
+      choice = "The previous action produced no visible change on the screen. Do not repeat it; choose a different action or ask the user.";
+      emit("That step changed nothing - trying a different action.");
+      continue;
+    }
+    stagnant = 0;
 
     const risk = riskyAction(decision.action);
     if (risk) {
@@ -463,7 +484,7 @@ Tools:
 - app.open {name}
 - app.focus {name}
 - app.list {}
-- browser.navigate {url}
+- browser.navigate {url, browser?} (browser = chrome|brave|edge|firefox|opera|vivaldi|chromium)
 - cursor.click {name} (visible control text) or {x,y}
 - cursor.move {x,y}
 - cursor.scroll {direction:"up"|"down", amount:1-10}

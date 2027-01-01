@@ -6,6 +6,7 @@
 import { webSearch } from "./research";
 import { photonSearch, photonReverse } from "./location";
 import { correctSpelling } from "./typo";
+import { loadMemories } from "./memory";
 
 export interface ResolvedPlace {
   name: string;
@@ -153,7 +154,19 @@ function nameScore(a: string, b: string): number {
   const hits = tokensA.filter((t) =>
     tokensB.some((tb) => tb === t || tb.includes(t) || t.includes(tb) || (t.length >= 5 && tb.length >= 5 && editDist(t, tb) <= 2))
   ).length;
-  return Math.min(20, Math.round((hits / Math.max(tokensA.length, 1)) * 20));
+  let score = Math.min(20, Math.round((hits / Math.max(tokensA.length, 1)) * 20));
+  /* STT splits/joins names ("Sivan Malay"/"Seven Malay" vs "Sivanmalai") */
+  const ca = na.replace(/\s+/g, "");
+  if (score < 20 && ca.length >= 6) {
+    for (const tb of tokensB) {
+      const ct = tb.replace(/[^a-z0-9]/g, "");
+      if (ct.length < 6) continue;
+      const maxL = Math.max(ca.length, ct.length);
+      const sim = 1 - editDist(ca, ct) / maxL;
+      if (sim >= 0.66) score = Math.max(score, Math.round(sim * 26));
+    }
+  }
+  return score;
 }
 
 function cityMatch(candidate: GeoCandidate, constraint: string): number {
@@ -187,6 +200,96 @@ export function scorePlaceCandidates(
   }));
   scored.sort((a, b) => b.score - a.score);
   return scored;
+}
+
+interface RememberedPlace {
+  name: string;
+  city?: string;
+  state?: string;
+  country?: string;
+}
+
+/* Places seen in earlier lookups (cache) or stored in memory, used to undo
+   heavy STT spelling garble like "Seven Malay" -> "Sivanmalai". */
+function rememberedPlaceList(): RememberedPlace[] {
+  const out: RememberedPlace[] = [];
+  const push = (raw: any) => {
+    const name = String(raw?.name ?? "").trim();
+    if (!name) return;
+    out.push({
+      name: name.split(",").slice(0, 3).join(",").trim(),
+      city: String(raw?.city ?? "").trim(),
+      state: String(raw?.state ?? "").trim(),
+      country: String(raw?.country ?? "").trim(),
+    });
+  };
+  try {
+    for (const e of Object.values(loadCache())) {
+      if (e.place) push(e.place);
+      for (const s of e.suggested || []) push(s);
+    }
+  } catch {}
+  try {
+    for (const m of loadMemories()) {
+      if (m.meta?.active === "false") continue;
+      const mm = /(?:Asked about place:|Favorite place:|Preferred location is)\s*(.+?)(?:\s*\(\s*-?\d+\.\d+|\s*$)/i.exec(String(m.text ?? ""));
+      if (mm) push({ name: mm[1].trim() });
+    }
+  } catch {}
+  return out;
+}
+
+const REWRITE_STOP = new Set([
+  "route", "routes", "direction", "directions", "way", "from", "to", "my", "location",
+  "current", "here", "me", "myself", "the", "a", "an", "please", "find", "show", "give",
+  "get", "tell", "want", "wanted", "need", "best", "fastest", "shortest", "quickest",
+  "west", "east", "north", "south", "drive", "driving", "walk", "walking", "cycling",
+  "navigate", "near", "on", "in", "at", "of", "and", "where", "what", "is", "are",
+  "for", "with", "map", "maps", "temple",
+]);
+
+/* Pure-ish, offline-testable: if the query's place words fuzzy-match a
+   remembered place, return the canonical remembered place name + region. */
+export function rememberedPlaceRewrite(query: string): string | null {
+  const tokens = normalize(query).split(" ").filter((w) => w.length > 1 && !REWRITE_STOP.has(w));
+  if (!tokens.length) return null;
+  const places = rememberedPlaceList();
+  if (!places.length) return null;
+  const grams: { str: string; len: number }[] = [];
+  for (let n = 1; n <= 3; n++) {
+    for (let i = 0; i + n <= tokens.length; i++) {
+      const str = tokens.slice(i, i + n).join("");
+      if (str.length >= 5) grams.push({ str, len: str.length });
+    }
+  }
+  let best: { p: RememberedPlace; score: number; len: number } | null = null;
+  for (const p of places) {
+    const targets = [
+      ...new Set(
+        [p.name, ...p.name.split(/[^A-Za-z0-9]+/)]
+          .map((x) => normalize(x).replace(/\s+/g, ""))
+          .filter((x) => x.length >= 5)
+      ),
+    ];
+    for (const g of grams) {
+      for (const tg of targets) {
+        let score = 0;
+        if (tg === g.str) score = 1;
+        else if (tg.includes(g.str) || g.str.includes(tg)) score = 0.8;
+        else if (Math.max(tg.length, g.str.length) >= 7) {
+          const sim = 1 - editDist(g.str, tg) / Math.max(tg.length, g.str.length);
+          if (sim >= 0.62) score = sim;
+        }
+        if (score < 0.62) continue;
+        if (!best || score > best.score + 0.05 || (Math.abs(score - best.score) <= 0.05 && g.len > best.len)) {
+          best = { p, score, len: g.len };
+        }
+      }
+    }
+  }
+  if (!best) return null;
+  const p = best.p;
+  return [p.name, p.city, p.state, p.country].filter(Boolean).join(", ");
 }
 
 async function nominatimCandidates(query: string): Promise<GeoCandidate[]> {
@@ -225,21 +328,46 @@ async function nominatimCandidates(query: string): Promise<GeoCandidate[]> {
   }));
 }
 
+/* STT splits one place name into words ("Sivan Malay"); geocoders recover the
+   real place once the words are joined ("sivanmalay" -> Sivanmalai). */
+export function joinedQueryVariants(query: string): string[] {
+  const tokens = normalize(query).split(" ").filter((w) => w.length > 1 && !REWRITE_STOP.has(w));
+  if (tokens.length < 2) return [];
+  const joined = tokens.join("");
+  if (joined.length < 5 || joined.length > 24) return [];
+  const out = [joined];
+  if (joined.endsWith("y")) out.push(joined.slice(0, -1) + "i");
+  return out;
+}
+
 export async function suggest(query: string, cityHint?: string): Promise<ResolvedPlace[]> {
   query = correctSpelling(query);
   const ck = `suggest:${normalize(query)}:${normalize(cityHint || "")}`;
   const cached = cacheGet(ck, "suggested");
   if (cached) return cached;
 
-  let candidates: GeoCandidate[] = [];
-  const direct = await nominatimCandidates(query);
+  const geoQuery = rememberedPlaceRewrite(query) ?? query;
+  const attempts: string[] = [geoQuery];
+  const candidates: GeoCandidate[] = [];
+  const direct = await nominatimCandidates(geoQuery);
   candidates.push(...direct);
+
+  const directTop = direct.length ? scorePlaceCandidates(geoQuery, cityHint, direct)[0]?.score ?? 0 : 0;
+  if (direct.length < 2 || directTop < 20) {
+    for (const v of joinedQueryVariants(query)) {
+      const got = await nominatimCandidates(v);
+      if (got.length) {
+        attempts.push(v);
+        candidates.push(...got);
+      }
+    }
+  }
 
   if (candidates.length < 3 || !cityHint) {
     try {
-      const found = await webSearch(`${query} ${cityHint || ""} address map`);
+      const found = await webSearch(`${geoQuery} ${cityHint || ""} address map`);
       for (const f of found.slice(0, 4)) {
-        const retry = await nominatimCandidates(f.name.replace(/\s*[-–|].*$/, "").trim());
+        const retry = await nominatimCandidates(f.name.replace(/\s*[--|].*$/, "").trim());
         candidates.push(...retry);
       }
     } catch {}
@@ -247,7 +375,15 @@ export async function suggest(query: string, cityHint?: string): Promise<Resolve
 
   if (!candidates.length) return [];
 
-  const scored = scorePlaceCandidates(query, cityHint, candidates);
+  const best = new Map<GeoCandidate, number>();
+  for (const q of attempts) {
+    for (const s of scorePlaceCandidates(q, cityHint, candidates)) {
+      if (!best.has(s.candidate) || s.score > (best.get(s.candidate) ?? 0)) best.set(s.candidate, s.score);
+    }
+  }
+  const scored = [...best.entries()]
+    .map(([candidate, score]) => ({ candidate, score }))
+    .sort((a, b) => b.score - a.score);
 
   const places: ResolvedPlace[] = scored.map(({ candidate: c, score }) => ({
     name: c.name.split(",")[0],

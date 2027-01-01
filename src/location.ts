@@ -10,7 +10,7 @@
  *     and the caller allows it. Never silently substituted for a device fix.
  */
 
-import { correctSpelling } from "./typo";
+import { correctSpelling, editDistance } from "./typo";
 
 export interface LocationContext {
   name: string;           // Display name (e.g., "Tiruppur, Tamil Nadu, India")
@@ -871,9 +871,19 @@ export async function searchLocation(query: string): Promise<GeocodeResult[]> {
   try {
     const { webSearch } = await import("./research");
     const found = await webSearch(`${query} location map`);
+    const qWords = query
+      .toLowerCase()
+      .split(/[^a-z0-9\u0b80-\u0bff]+/)
+      .filter((w) => w.length >= 3 && !/^(?:the|and|for|from|with|temple|location|map)$/.test(w));
+    const related = (title: string): boolean => {
+      const words = title.toLowerCase().split(/[^a-z0-9\u0b80-\u0bff]+/).filter((w) => w.length >= 3);
+      if (!qWords.length) return true;
+      return words.some((cw) => qWords.some((qw) => cw === qw || cw.startsWith(qw) || qw.startsWith(cw) || (qw.length >= 5 && cw.length >= 5 && editDistance(qw, cw) <= 2)));
+    };
     for (const f of found.slice(0, 3)) {
-      const candidate = f.name.replace(/\s*[-–|].*$/, "").trim();
+      const candidate = f.name.replace(/\s*[--|].*$/, "").trim();
       if (candidate.toLowerCase() === query.toLowerCase()) continue;
+      if (!related(candidate)) continue;
       const retry = await nominatimSearch(candidate);
       if (retry.length) return retry;
     }

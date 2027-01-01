@@ -138,7 +138,7 @@ import {
 } from "./location";
 import MapPanel, { type MapSeed } from "./MapPanel";
 import { parseCursorPhrase } from "./cursor";
-import { parseAppPhrase } from "./apps";
+import { parseAppPhrase, parseBrowserPhrase } from "./apps";
 import { parseFilePhrase } from "./files";
 import {
   parseGoalCommand,
@@ -2397,6 +2397,27 @@ export default function App() {
         run: async () => {
           const r = await executeTool(toolByName(fileCmd.tool) as ToolDef, fileCmd.args, deps());
           quickReply(r.summary || r.error || (r.ok ? "Done." : "I couldn't do that."));
+        },
+      };
+    }
+
+    /* web apps and sites: "open google map in chrome", "open youtube" */
+    const webCmd = parseBrowserPhrase(raw);
+    if (webCmd) {
+      return {
+        run: async () => {
+          const r = await executeTool(
+            toolByName("browser.navigate") as ToolDef,
+            { url: webCmd.url, ...(webCmd.browser ? { browser: webCmd.browser } : {}) },
+            deps()
+          );
+          quickReply(
+            r.ok
+              ? webCmd.browser
+                ? `Opened ${webCmd.browser} at ${webCmd.url}.`
+                : `Opened ${webCmd.url}.`
+              : r.error || "Couldn't open that site."
+          );
         },
       };
     }

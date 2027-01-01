@@ -204,25 +204,46 @@ export function mapPayload(text: string): string {
     .trim();
 }
 
-/* Direct route commands ("directions to X", "take me to X", "direct me from
-   here to X") -> destination query; origin is always the live location. */
+/* Direct route commands ("directions to X", "take me to X", "find me the
+   west route from my location to X") -> destination query; origin is always
+   the live location. Tolerant of spoken filler and reversed word order. */
 export function parseRoutePhrase(raw: string): string | null {
-  const t = String(raw ?? "").trim();
-  if (!t || /[\u4e00-\u9fa5]/.test(t)) return null;
-  const cleaned = t
-    .replace(/\b(?:please|for me|right now|now)\b/gi, " ")
+  const original = String(raw ?? "").trim();
+  if (!original || /[\u4e00-\u9fa5]/.test(original)) return null;
+  const hasRouteIntent = /\b(?:directions?|routes?|way|navigate|navigation|drive|driving|walk|walking|travel|take|bring|guide|direct|get|go)\b/i.test(original);
+  let s = original
+    .replace(/[.!?,;]+$/g, "")
     .replace(/\s+/g, " ")
     .trim();
+  /* peel request scaffolding: "wanted you to find me ...", "can you show me ..." */
+  for (let i = 0; i < 4; i++) {
+    const next = s
+      .replace(/^(?:please|hey\s+rooki|rooki|ok(?:ay)?)[,\s]+/i, "")
+      .replace(/^(?:i\s+)?(?:wanted|want|would\s+like|need|'d\s+like|would\s+love|like)\s+(?:you\s+)?(?:to\s+)?/i, "")
+      .replace(/^(?:can|could|would|will)\s+you\s+(?:please\s+)?/i, "")
+      .replace(/^(?:help\s+me\s+(?:to\s+)?|(?:find|show|give|get|tell)\s+(?:me\s+)?)/i, "")
+      .trim();
+    if (next === s) break;
+    s = next;
+  }
+  /* drop travel-direction qualifiers before the route word ("the west route") */
+  s = s.replace(/^(?:the\s+)?(?:(?:best|fastest|quickest|shortest|nearest|west|east|north|south|driving|walking|cycling|road|google|map|live|good)\s+)+/i, "");
+
   const m =
-    /^(?:give\s+me\s+|show\s+me\s+|get\s+me\s+)?(?:directions?|route|way)\s+(?:from\s+here\s+)?to\s+(.+?)(?:\s+from\s+here)?[.!?]*$/i.exec(cleaned) ||
-    /^(?:take|drive|direct|guide|navigate|route|bring)\s+(?:me\s+)?(?:from\s+here\s+)?(?:to\s+)?(.+?)(?:\s+from\s+here)?[.!?]*$/i.exec(cleaned) ||
-    /^(?:how\s+(?:do|can)\s+i|how\s+to)\s+(?:get|go|drive|walk|travel)\s+(?:from\s+here\s+)?to\s+(.+?)(?:\s+from\s+here)?[.!?]*$/i.exec(cleaned);
+    /^(?:directions?|routes?|way)\s+(?:from\s+(.+?)\s+)?to\s+(.+)$/i.exec(s) ||
+    /^(?:take|drive|direct|guide|navigate|route|bring)\s+(?:me\s+)?(?:from\s+(.+?)\s+)?(?:to\s+)?(.+)$/i.exec(s) ||
+    /^(?:how\s+(?:do|can)\s+i|how\s+to)\s+(?:get|go|drive|walk|travel)\s+(?:from\s+(.+?)\s+)?to\s+(.+)$/i.exec(s) ||
+    (hasRouteIntent ? /^from\s+(.+?)\s+to\s+(.+)$/i.exec(s) : null);
   if (!m) return null;
-  const q = m[1]
-    .replace(/\b(?:on the map|on map|the|a|an)\b/gi, " ")
+  const q = m[2]
+    .replace(/\s+(?:on|in)\s+(?:the\s+)?map\b.*$/i, " ")
+    /* "to my location" / "from my location" are the live origin, never a place */
+    .replace(/\s+(?:to|from)\s+(?:my|the\s+user'?s?)?\s*(?:current\s+|live\s+)?(?:location|position|place|address|me|myself|here)\b.*$/i, " ")
+    .replace(/^(?:the|a|an)\s+/i, "")
+    .replace(/^[\s,.;:!?-]+|[\s,.;:!?-]+$/g, "")
     .replace(/\s+/g, " ")
     .trim();
-  if (q.length < 2 || /^(?:here|my location|where i am)$/i.test(q)) return null;
+  if (q.length < 2 || /^(?:here|my location|my current location|where i am|me)$/i.test(q)) return null;
   return q;
 }
 
@@ -237,7 +258,24 @@ export function isSelfLocateRequest(raw: string): boolean {
   if (!t) return false;
   if (/我在哪|我的位置|定位我|显示我的位置/.test(t)) return true;
   if (/\bwhere am i\b/.test(t)) return true;
-  if (/\b(?:show|locate|find|mark|pin|put|place|track|display|see|open)\s+(?:me|myself|my\s+(?:current\s+)?(?:location|position|place|address)|where\s+i\s+am)\b/.test(t)) return true;
+  /* explicit travel/route requests are never "where am I" */
+  if (
+    /\b(?:directions?|routes?|way|navigat(?:e|ion))\b/.test(t) ||
+    /\bfrom\s+.+\s+to\s+.+/.test(t) ||
+    /\b(?:take|drive|bring|guide|direct)\s+me\s+to\b/.test(t)
+  ) {
+    return false;
+  }
+  /* "<verb> me ..." is only self-location when nothing else is the object:
+     "show me on the map" yes, "show me Marina Beach on the map" no */
+  const meVerb = /\b(?:show|locate|find|mark|pin|put|place|track|display|see|open)\s+(?:me|myself)\b(.*)$/.exec(t);
+  if (meVerb) {
+    const rest = meVerb[1]
+      .replace(/\b(?:on\s+(?:the\s+)?map|in\s+(?:one|a|the)?\s*map|please|now|here|right\s+now|where\s+i\s+am|my\s+(?:current\s+)?(?:location|position|address))\b/g, "")
+      .replace(/[^a-z]+/g, "");
+    if (!rest) return true;
+  }
+  if (/\b(?:show|locate|find|mark|pin|put|place|track|display|see|open)\s+(?:my\s+(?:current\s+)?(?:location|position|place|address)|where\s+i\s+am)\b/.test(t)) return true;
   if (/\b(?:what(?:'s| is)?|where(?:'s| is)?)\s+my\s+(?:current\s+)?(?:location|position|address)\b/.test(t)) return true;
   if (/\b(?:my|current)\s+(?:location|position)(?:\s+(?:on\s+(?:the\s+)?map|please))?$/.test(t)) return true;
   return false;

@@ -967,9 +967,11 @@ const TOOLS: ToolDef[] = [
         return here ? here.run({}, deps) : { ok: false, error: "location unavailable" };
       }
       /* locate directly: geocode (with web fallback inside searchLocation) and
-         open the map now — never wait for a research pass */
+         open the map now - never wait for a research pass */
       const { searchLocation, getCurrentLocation } = await import("./location");
-      const searchPromise = searchLocation(query);
+      const { rememberedPlaceRewrite } = await import("./locationIntel");
+      const geoQuery = rememberedPlaceRewrite(query) ?? query;
+      const searchPromise = searchLocation(geoQuery);
       let origin: { latitude: number; longitude: number } | null = null;
       try {
         const loc = await Promise.race([
@@ -1173,17 +1175,18 @@ const TOOLS: ToolDef[] = [
 
   {
     name: "browser.navigate",
-    desc: "open a URL in the browser for viewing or interaction. Use when the user wants to see a website, open a link, or view content that requires a real page",
+    desc: "open a URL in the browser for viewing or interaction; args {url, browser?} where browser is chrome|brave|edge|firefox|opera|vivaldi|chromium. Use when the user wants to see a website, open a link, or view content that requires a real page",
     permission: "auto",
     run: async (args) => {
       const url = String(args.url ?? "").trim();
       if (!url) return { ok: false, error: "no url provided", unsupported: true };
-      const res = await callAgent("browser.open", { url });
+      const browser = String(args.browser ?? "").trim();
+      const res = await callAgent("browser.open", browser ? { url, browser } : { url });
       return res;
     },
     render: (d) => {
-      const r = d as { url: string };
-      return `opened browser: ${s80(r.url)}`;
+      const r = d as { url: string; browser?: string };
+      return `opened ${r.browser ? `${r.browser}: ` : "browser: "}${s80(r.url)}`;
     },
   },
   {

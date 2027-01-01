@@ -406,6 +406,16 @@ assert(apps.parseAppPhrase("open chrome and go to example.com") === null, "compo
 assert(apps.parseAppPhrase("open chrome and go to youtube") === null, "compound open+go task is not a single app.open");
 assert(tl.toolByName("computer.use") && tl.CATALOG.includes("computer.use"), "computer.use loop tool is registered and advertised to the brain");
 assert(apps.parseAppPhrase("show research on climate") === null, "research phrase not hijacked");
+assert(
+  apps.parseBrowserPhrase("open Google Map in Chrome")?.url === "https://www.google.com/maps" &&
+    apps.parseBrowserPhrase("open Google Map in Chrome")?.browser === "chrome",
+  "web app phrase picks site and requested browser"
+);
+assert(apps.parseBrowserPhrase("open youtube")?.url === "https://www.youtube.com", "web site phrase resolves");
+assert(apps.parseBrowserPhrase("open google map in the browser")?.url === "https://www.google.com/maps", "browser word does not block site phrase");
+assert(apps.parseBrowserPhrase("open notepad") === null, "desktop app is not a web site phrase");
+assert(apps.parseBrowserPhrase("open the research tab") === null, "panel is not a web site phrase");
+assert(apps.parseBrowserPhrase("open best restaurants in chennai") === null, "free-form search stays with the brain");
 
 /* ---- system file/folder command parsing + tools ---- */
 for (const t of [
@@ -662,14 +672,36 @@ const cappedOut = await gl.runGoal(
   {
     maxSteps: 3,
     observe: async () => ({ activeWindow: "App", text: "stuck", elements: [] }),
-    act: async () => {
+    act: async () => ({ ok: true }),
+    decide: async () => {
       cappedSteps++;
-      return { ok: true };
+      return { type: "act" as const, action: { tool: "cursor.move", args: { x: cappedSteps % 5, y: 1 } } };
     },
-    decide: async () => ({ type: "act" as const, action: { tool: "cursor.move", args: { x: 1, y: 1 } } }),
   }
 );
-assert(cappedOut.status === "stopped" && cappedSteps === 3, "step cap still stops a looping task");
+assert(cappedOut.status === "stopped" && cappedSteps === 3, "step cap still stops a long task");
+
+/* a repeated no-op action is nudged once then stopped instead of looping to the cap */
+let repeatActs = 0;
+let repeatChoices = 0;
+const repeatOut = await gl.runGoal(
+  { goal: "open google map in chrome", kind: "computer" as const, history: [], pending: null, cancelled: false },
+  {
+    observe: async () => ({ activeWindow: "Chrome", text: "New Tab", elements: [] }),
+    act: async () => {
+      repeatActs++;
+      return { ok: true };
+    },
+    decide: async (ctx) => {
+      if (ctx.choice) repeatChoices++;
+      return { type: "act" as const, action: { tool: "app.open", args: { name: "google map in chrome" } } };
+    },
+  }
+);
+assert(
+  repeatOut.status === "failed" && repeatActs === 1 && repeatChoices === 1 && repeatOut.steps === 1,
+  "repeated no-op step is nudged once and stopped without looping"
+);
 
 assert(gl.isContinuationText("continue"), "continue is a continuation");
 assert(gl.isContinuationText("now click the first result"), "next-step phrasing is a continuation");
@@ -768,6 +800,25 @@ assert(eng.parseRoutePhrase("take me from here to the Eiffel Tower") === "Eiffel
 assert(eng.parseRoutePhrase("direct me from here to Chennai") === "Chennai", "direct-me route parses");
 assert(eng.parseRoutePhrase("navigate to Chennai") === "Chennai", "navigate-to route parses");
 assert(eng.parseRoutePhrase("where is Chennai") === null, "plain locate is not a route command");
+assert(
+  eng.parseRoutePhrase("Find me the west route from my location to Sivan Malay.") === "Sivan Malay",
+  "request scaffold + 'from my location' parses destination"
+);
+assert(
+  eng.parseRoutePhrase("Wanted you to find me the best direction from Tamil Nor to Tirupur Kangai M. Seven Malay to my location.") ===
+    "Tirupur Kangai M. Seven Malay",
+  "mangled spoken direction request parses destination"
+);
+assert(
+  eng.parseRoutePhrase("find me the best route from my location to Sivanmalai") === "Sivanmalai",
+  "best route from my location parses"
+);
+assert(!eng.isSelfLocateRequest("Find me the west route from my location to Sivan Malay."), "route request is not self-locate");
+assert(
+  !eng.isSelfLocateRequest("Wanted you to find me the best direction from Tamil Nor to Tirupur Kangai M. Seven Malay to my location."),
+  "mangled direction request is not self-locate"
+);
+assert(eng.isSelfLocateRequest("show me on the map") && eng.isSelfLocateRequest("my location"), "self-locate still detected");
 assert(
   eng.isSelfLocateRequest("where am I?") &&
     eng.isSelfLocateRequest("locate me in one map") &&
@@ -1193,5 +1244,12 @@ mem.upsertMemory("fact", "Favorite place: Marina Beach (13.0500, 80.2824)", { ca
 assert(typo.memoryVocabulary().includes("marina") && typo.memoryVocabulary().includes("beach"), "remembered places feed the vocabulary");
 assert(typo.correctSpelling("directions to marina bech") === "directions to marina beach", "mistyped remembered place corrected");
 assert(typo.correctSpelling("open xyzzyq") === "open xyzzyq", "unrecognized word left alone");
+const locIntel = await import("../src/locationIntel");
+assert(
+  locIntel.joinedQueryVariants("Sivan Malay").includes("sivanmalay") &&
+    locIntel.joinedQueryVariants("Sivan Malay").includes("sivanmalai"),
+  "split place name gets joined + y->ai geocoder variants"
+);
+assert(locIntel.joinedQueryVariants("Chennai")?.length === 0, "single-token query gets no joined variant");
 
 console.log("selfcheck OK");
