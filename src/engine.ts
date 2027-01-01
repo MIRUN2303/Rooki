@@ -204,19 +204,28 @@ export function mapPayload(text: string): string {
     .trim();
 }
 
-/* Direct route commands ("directions to X", "take me to X", "find me the
-   west route from my location to X") -> destination query; origin is always
-   the live location. Tolerant of spoken filler and reversed word order. */
-export function parseRoutePhrase(raw: string): string | null {
+export interface RouteRequest {
+  from: string; /* "here" = live device position, otherwise a place name */
+  to: string;
+}
+
+const LIVE_ORIGIN =
+  /^(?:here|from\s+here|my\s+(?:current\s+|live\s+)?location|current\s+location|current\s+position|where\s+i\s+am|my\s+place)$/i;
+
+/* Direct route commands ("directions to X", "direct me to X", "from here how
+   can I reach X", "from A to B") -> origin + destination. Origin "here" means
+   the live device position. Tolerant of spoken filler and mangled STT verbs. */
+export function parseRouteRequest(raw: string): RouteRequest | null {
   const original = String(raw ?? "").trim();
   if (!original || /[\u4e00-\u9fa5]/.test(original)) return null;
-  const hasRouteIntent = /\b(?:directions?|routes?|way|navigate|navigation|drive|driving|walk|walking|travel|take|bring|guide|direct|get|go)\b/i.test(original);
+  const hasRouteIntent =
+    /\b(?:directions?|routes?|way|navigate|navigation|drive|driving|walk|walking|travel|take|bring|guide|direct|get|go|reach|beach)\b/i.test(original);
   let s = original
     .replace(/[.!?,;]+$/g, "")
     .replace(/\s+/g, " ")
     .trim();
   /* peel request scaffolding: "wanted you to find me ...", "can you show me ..." */
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 5; i++) {
     const next = s
       .replace(/^(?:please|hey\s+rooki|rooki|ok(?:ay)?)[,\s]+/i, "")
       .replace(/^(?:i\s+)?(?:wanted|want|would\s+like|need|'d\s+like|would\s+love|like)\s+(?:you\s+)?(?:to\s+)?/i, "")
@@ -226,25 +235,46 @@ export function parseRoutePhrase(raw: string): string | null {
     if (next === s) break;
     s = next;
   }
+  /* leading "from here, ..." sets the live origin and leaves the real ask */
+  let from = "here";
+  const livePrefix = /^from\s+(?:here|my\s+(?:current\s+|live\s+)?location|current\s+location|where\s+i\s+am)\b[\s,]*/i.exec(s);
+  if (livePrefix) s = s.slice(livePrefix[0].length).trim();
   /* drop travel-direction qualifiers before the route word ("the west route") */
   s = s.replace(/^(?:the\s+)?(?:(?:best|fastest|quickest|shortest|nearest|west|east|north|south|driving|walking|cycling|road|google|map|live|good)\s+)+/i, "");
 
   const m =
     /^(?:directions?|routes?|way)\s+(?:from\s+(.+?)\s+)?to\s+(.+)$/i.exec(s) ||
-    /^(?:take|drive|direct|guide|navigate|route|bring)\s+(?:me\s+)?(?:from\s+(.+?)\s+)?(?:to\s+)?(.+)$/i.exec(s) ||
-    /^(?:how\s+(?:do|can)\s+i|how\s+to)\s+(?:get|go|drive|walk|travel)\s+(?:from\s+(.+?)\s+)?to\s+(.+)$/i.exec(s) ||
-    (hasRouteIntent ? /^from\s+(.+?)\s+to\s+(.+)$/i.exec(s) : null);
+    /^(?:take|drive|direct|guide|navigate|route|bring|lead)\s+(?:me\s+)?(?:from\s+(.+?)\s+)?(?:to\s+)?(.+)$/i.exec(s) ||
+    /^(?:how\s+(?:do|can|could|would|should)\s+(?:i|we|you)|how\s+to)\s+(?:get|go|drive|walk|travel|come|reach|beach|bike|ride)\s+(?:from\s+(.+?)\s+)?(?:to\s+)?(.+)$/i.exec(s) ||
+    /^from\s+(.+?)\s+(?:to|towards|for)\s+(.+)$/i.exec(s) ||
+    (hasRouteIntent ? /^to\s+(.+)$/i.exec(s) : null);
   if (!m) return null;
-  const q = m[2]
+  const rawFrom = m[1] ? m[1].trim() : "";
+  if (rawFrom) {
+    from = LIVE_ORIGIN.test(rawFrom) ? "here" : rawFrom.replace(/^(?:the|a|an)\s+/i, "").trim();
+  }
+  let to = m[2]
     .replace(/\s+(?:on|in)\s+(?:the\s+)?map\b.*$/i, " ")
-    /* "to my location" / "from my location" are the live origin, never a place */
+    /* trailing "to my location" / "from my location" refers to the live point */
     .replace(/\s+(?:to|from)\s+(?:my|the\s+user'?s?)?\s*(?:current\s+|live\s+)?(?:location|position|place|address|me|myself|here)\b.*$/i, " ")
     .replace(/^(?:the|a|an)\s+/i, "")
     .replace(/^[\s,.;:!?-]+|[\s,.;:!?-]+$/g, "")
     .replace(/\s+/g, " ")
     .trim();
-  if (q.length < 2 || /^(?:here|my location|my current location|where i am|me)$/i.test(q)) return null;
-  return q;
+  /* "from X to my location": same road between live position and X */
+  if (!to && m[2] && LIVE_ORIGIN.test(m[2].trim()) && from !== "here") {
+    to = from;
+    from = "here";
+  }
+  if (!to || to.length < 2) return null;
+  if (/^(?:here|my location|my current location|where i am|me|what|which)$/i.test(to)) return null;
+  if (/^(?:what|which)\s+(?:location|place|address)$/i.test(to)) return null;
+  if (/^(?:see|go|come|drive|walk|travel|reach|beach|get|now|please|there)$/i.test(to)) return null;
+  return { from, to };
+}
+
+export function parseRoutePhrase(raw: string): string | null {
+  return parseRouteRequest(raw)?.to ?? null;
 }
 
 /* "where am I", "locate me", "show me on the map", "show my location" ->
@@ -258,6 +288,10 @@ export function isSelfLocateRequest(raw: string): boolean {
   if (!t) return false;
   if (/我在哪|我的位置|定位我|显示我的位置/.test(t)) return true;
   if (/\bwhere am i\b/.test(t)) return true;
+  /* "direct me to what location?" asks where the user is, not a place */
+  if (/^(?:(?:can|could|would|will)\s+you\s+)?(?:direct|take|guide|bring|show|tell)\s+me\s+to\s+(?:what|which)\s+(?:location|place|address)\b/.test(t)) {
+    return true;
+  }
   /* explicit travel/route requests are never "where am I" */
   if (
     /\b(?:directions?|routes?|way|navigat(?:e|ion))\b/.test(t) ||

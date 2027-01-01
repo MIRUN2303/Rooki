@@ -328,15 +328,27 @@ async function nominatimCandidates(query: string): Promise<GeoCandidate[]> {
   }));
 }
 
-/* STT splits one place name into words ("Sivan Malay"); geocoders recover the
-   real place once the words are joined ("sivanmalay" -> Sivanmalai). */
+/* STT splits one place name into words ("Sivan Malai in Piropur"); geocoders
+   recover the real place once a short word chunk is joined ("sivanmalai").
+   Tries 2-word chunks first (most place names), then longer chunks. */
 export function joinedQueryVariants(query: string): string[] {
   const tokens = normalize(query).split(" ").filter((w) => w.length > 1 && !REWRITE_STOP.has(w));
   if (tokens.length < 2) return [];
-  const joined = tokens.join("");
-  if (joined.length < 5 || joined.length > 24) return [];
-  const out = [joined];
-  if (joined.endsWith("y")) out.push(joined.slice(0, -1) + "i");
+  const out: string[] = [];
+  const add = (raw: string) => {
+    if (raw.length < 5 || raw.length > 24) return;
+    if (!out.includes(raw)) out.push(raw);
+    if (raw.endsWith("y")) {
+      const alt = raw.slice(0, -1) + "i";
+      if (!out.includes(alt)) out.push(alt);
+    }
+  };
+  for (let n = 2; n <= Math.min(4, tokens.length); n++) {
+    for (let i = 0; i + n <= tokens.length; i++) {
+      add(tokens.slice(i, i + n).join(""));
+      if (out.length >= 8) return out;
+    }
+  }
   return out;
 }
 
@@ -353,13 +365,14 @@ export async function suggest(query: string, cityHint?: string): Promise<Resolve
   candidates.push(...direct);
 
   const directTop = direct.length ? scorePlaceCandidates(geoQuery, cityHint, direct)[0]?.score ?? 0 : 0;
-  if (direct.length < 2 || directTop < 20) {
+  if (direct.length < 2 || directTop < 30) {
     for (const v of joinedQueryVariants(query)) {
       const got = await nominatimCandidates(v);
-      if (got.length) {
-        attempts.push(v);
-        candidates.push(...got);
-      }
+      if (!got.length) continue;
+      attempts.push(v);
+      candidates.push(...got);
+      const top = scorePlaceCandidates(v, cityHint, got)[0]?.score ?? 0;
+      if (top >= 30) break;
     }
   }
 

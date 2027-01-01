@@ -45,6 +45,7 @@ import {
   isSelfLocateRequest,
   parseLocatePhrase,
   parseRoutePhrase,
+  parseRouteRequest,
   parseQueuePhrase,
   parseChangeSongPhrase,
   bi,
@@ -2447,18 +2448,18 @@ export default function App() {
       };
     }
 
-    /* direct directions: live route drawn on the map - the map is the answer,
+    /* direct directions: live/placed route drawn on the map - the map is the answer,
        no speech or chat text on success */
-    const routeQuery = parseRoutePhrase(raw);
-    if (routeQuery) {
+    const routeReq = parseRouteRequest(raw);
+    if (routeReq) {
       return {
         run: async () => {
           const r = await executeTool(
             toolByName("location.manage") as ToolDef,
-            { action: "route", query: routeQuery, origin: "here" },
+            { action: "route", query: routeReq.to, origin: routeReq.from },
             deps()
           );
-          if (!r.ok) quickReply(r.error || `I couldn't find "${routeQuery}" on the map.`);
+          if (!r.ok) quickReply(r.error || `I couldn't find "${routeReq.to}" on the map.`);
         },
       };
     }

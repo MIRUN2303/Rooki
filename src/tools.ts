@@ -1052,8 +1052,36 @@ const TOOLS: ToolDef[] = [
       });
 
       if (action === "route" || action === "distance") {
-        const dest = await resolvePlace(query);
-        if (!dest) return { ok: false, error: `couldn't resolve "${query}"`, unsupported: true };
+        let dest = await resolvePlace(query);
+        if (!dest) {
+          /* last chance: plain geocode search with its own web fallback */
+          try {
+            const { searchLocation } = await import("./location");
+            const hits = await searchLocation(query);
+            const h = hits[0];
+            if (h) {
+              dest = {
+                name: h.name.split(",")[0] || h.name,
+                canonicalName: h.name,
+                address: h.name,
+                locality: h.locality || "",
+                city: h.city,
+                district: h.district || "",
+                state: h.region,
+                country: h.country,
+                latitude: h.latitude,
+                longitude: h.longitude,
+                category: "",
+                confidence: 0.3,
+                sources: ["fallback-search"],
+              };
+            }
+          } catch {}
+        }
+        if (!dest) {
+          window.dispatchEvent(new CustomEvent("rooki-map-open"));
+          return { ok: false, error: `couldn't resolve "${query}"`, unsupported: true };
+        }
         const origin = await resolveOrigin();
         if (!origin) return { ok: false, error: "couldn't determine your current location", unsupported: true };
         const a = { latitude: origin.latitude, longitude: origin.longitude };

@@ -813,6 +813,27 @@ assert(
   eng.parseRoutePhrase("find me the best route from my location to Sivanmalai") === "Sivanmalai",
   "best route from my location parses"
 );
+assert(
+  JSON.stringify(eng.parseRouteRequest("Can you direct me to Sivan Malai in Piropur?")) ===
+    JSON.stringify({ from: "here", to: "Sivan Malai in Piropur" }),
+  "direct me to X parses with live origin"
+);
+assert(
+  JSON.stringify(eng.parseRouteRequest("From here, how can I beach to Sivan Malai Song Thirport?")) ===
+    JSON.stringify({ from: "here", to: "Sivan Malai Song Thirport" }),
+  "from here how can I reach X parses with live origin"
+);
+assert(
+  JSON.stringify(eng.parseRouteRequest("from Chennai to Sivanmalai")) === JSON.stringify({ from: "Chennai", to: "Sivanmalai" }),
+  "explicit origin and destination are both kept"
+);
+assert(eng.parseRouteRequest("Can you direct me to what location?") === null, "generic what location is not a route destination");
+assert(eng.isSelfLocateRequest("Can you direct me to what location?"), "direct me to what location asks for self position");
+assert(eng.parseRouteRequest("Can you direct me to see?") === null, "bare verb is not a destination");
+assert(
+  eng.parseRouteRequest("Can you direct me to seven malai iropos?")?.to === "seven malai iropos",
+  "mangled place phrase still reaches route resolution"
+);
 assert(!eng.isSelfLocateRequest("Find me the west route from my location to Sivan Malay."), "route request is not self-locate");
 assert(
   !eng.isSelfLocateRequest("Wanted you to find me the best direction from Tamil Nor to Tirupur Kangai M. Seven Malay to my location."),
@@ -1251,5 +1272,9 @@ assert(
   "split place name gets joined + y->ai geocoder variants"
 );
 assert(locIntel.joinedQueryVariants("Chennai")?.length === 0, "single-token query gets no joined variant");
+assert(
+  locIntel.joinedQueryVariants("Sivan Malai in Piropur").includes("sivanmalai"),
+  "place phrase with trailing region still yields the place-name chunk"
+);
 
 console.log("selfcheck OK");
