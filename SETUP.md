@@ -22,12 +22,13 @@ electron/main.cjs   Desktop shell. With ROOKI_DEV=1 it ITSELF spawns and owns:
                       · agent bridge  → http://127.0.0.1:8766   (tools/agent/server.mjs,
                                                                  whitelisted PowerShell)
                       · STT server    → http://127.0.0.1:8765   (stt_server.py,
-                                                                 FastAPI + TinyASR ONNX int4 via onnx-asr,
-                                                                 model cached in tools/models/hf)
+                                                                 FastAPI + TinyASR 0.3.0, English +
+                                                                 Tamil/Telugu/Kannada/Malayalam auto,
+                                                                 models in tools/models/tinyasr)
                     Also: tray icon, floating mini-mode window, IPC.
 stt_server.py       Voice input server (TinyASR). Model + venv live in tools/.
-tools/setup.ps1     Builds tools/venv + installs onnx-asr/TinyASR + model inside
-                    the project folder.
+tools/setup.ps1     Builds tools/venv + installs tinyasr 0.3.0/FastAPI + verified
+                    models inside the project folder.
 start_services.cmd  One-click launcher → just starts Electron; Electron wires
                     everything (no duplicate service spawns).
 ```
@@ -43,14 +44,14 @@ Port contract (do not change): `5173` UI, `8765` STT, `8766` agent.
 | Windows 10/11 | — | Electron + PowerShell bridges |
 | Git | any recent | clone |
 | Node.js | **20.x LTS or 22 LTS** (`node -v`) | Vite 6, Electron 28, Playwright |
-| Python **3.11 or 3.12** (`python --version`) | — | `tools/setup.ps1` venv |
+| Python **3.12 or 3.13** (`python --version`) | — | `tools/setup.ps1` venv |
 
-Free disk ~ **3 GB** (npm + Electron ~0.7 GB + onnx-asr/onnxruntime ~0.3 GB +
-TinyASR model ~46 MB + Playwright Chromium). First run downloads it all;
+Free disk ~ **3 GB** (npm + Electron ~0.7 GB + tinyasr runtime ~0.3 GB +
+TinyASR models ~77 MB + Playwright Chromium). First run downloads it all;
 everything it installs lands in the project folder (see Env 1.1) — **not** C:\.
 
-> If `python` isn't on PATH but `py` works: `py -3.12` is the equivalent for the
-> provisioning step below.
+> If `python` isn't on PATH but `py` works: `py -3.12` / `py -3.13` are the
+> equivalent for the provisioning step below.
 
 ---
 
@@ -64,7 +65,7 @@ setup.cmd
 
 A setup window opens and checks your PC first:
 
-- **Already installed** tools are reused: Node.js 20/22, Python 3.10–3.13, system FFmpeg, existing `node_modules`, Playwright Chromium, `tools\venv`, TinyASR model, desktop shortcut.
+- **Already installed** tools are reused: Node.js 20/22, Python 3.12–3.13, system FFmpeg, existing `node_modules`, Playwright Chromium, `tools\venv`, TinyASR models, desktop shortcut.
 - **Missing** items are listed with what will be downloaded/installed and the approximate size. Nothing runs until you click **Install / Setup**.
 - Everything is provisioned inside the project folder (`tools\node`, `tools\venv`, `tools\models`, `tools\uv`, `tools\cache`). Portable Node/uv are used when the system has none, so no admin rights are needed.
 - At the end it creates the **ROOKI** desktop shortcut (with the ROOKI icon) and offers to launch the app.
@@ -107,8 +108,9 @@ npx playwright install chromium    # agent browser tool (downloads into the proj
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\setup.ps1
 ```
-This creates `tools\venv`, installs `onnx-asr[cpu,hub] fastapi uvicorn soundfile`,
-and downloads the TinyASR int4 model (~46 MB) into `tools\models\hf`. Fast, idempotent: safe to re-run.
+This creates `tools\venv` (Python 3.12/3.13), installs `tinyasr==0.3.0 fastapi uvicorn soundfile python-multipart`,
+and downloads/verifies the English + Tamil/Telugu/Kannada/Malayalam TinyASR packs and VAD/detector
+(~77 MB) into `tools\models\tinyasr`. Fast, idempotent: safe to re-run.
 
 ### 3.4 Sanity check the wiring
 ```powershell
@@ -177,7 +179,7 @@ child services on exit.
 | Symptom | Fix |
 |---|---|
 | Electron window stays dark / blank, relaunches | Vite was still starting; it retries every 700 ms. Give it 30s. |
-| "stt warming" never resolves | Re-run `tools\setup.ps1`; confirm `tools\venv\Scripts\python.exe` exists and `tools\models\hf` has the model. |
+| "stt warming" never resolves | Re-run `tools\setup.ps1`; confirm `tools\venv\Scripts\python.exe` is Python 3.12+ and `tools\models\tinyasr` has the verified `.gz` model files. |
 | Port 8765/8766 already listening | A stale run owns it; STT self-reuses :8765. Kill the extra node/python and relaunch. |
 | `python` not recognized in setup.ps1 | Install Python 3.12 and re-open the terminal; or run `py -3.12` equivalents manually. |
 | Voice hears nothing | Check microphone permission in Windows + that :8765 answers (Section 4). |

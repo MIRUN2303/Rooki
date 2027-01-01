@@ -14,7 +14,7 @@ if (-not (Test-Path (Join-Path $Root "package.json"))) { $Root = $PSScriptRoot }
 $NodeDir = Join-Path $Root "tools\node"
 $VenvPy = Join-Path $Root "tools\venv\Scripts\python.exe"
 $Ffmpeg = Join-Path $Root "tools\sona\ffmpeg.exe"
-$ModelDir = Join-Path $Root "tools\models"
+$ModelDir = Join-Path $Root "tools\models\tinyasr"
 $NodeVersion = "v22.12.0"
 $FfmpegUrl = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
 
@@ -40,7 +40,6 @@ function Get-NodeInfo {
 function Get-PythonInfo {
     $cands = @(
         @{ exe = "py"; pre = @("-3.12") },
-        @{ exe = "py"; pre = @("-3.11") },
         @{ exe = "py"; pre = @("-3.13") },
         @{ exe = "python"; pre = @() }
     )
@@ -50,7 +49,7 @@ function Get-PythonInfo {
             if ($LASTEXITCODE -ne 0 -or -not $ver) { continue }
             $parts = "$ver".Trim().Split(".")
             $maj = [int]$parts[0]; $min = [int]$parts[1]
-            if ($maj -eq 3 -and $min -ge 10 -and $min -le 13) {
+            if ($maj -eq 3 -and $min -ge 12 -and $min -le 13) {
                 return @{ ok = $true; exe = $c.exe; pre = $c.pre; ver = "$maj.$min" }
             }
         } catch { }
@@ -61,15 +60,15 @@ function Get-PythonInfo {
 function Test-VenvReady {
     if (-not (Test-Path $VenvPy)) { return $false }
     try {
-        & $VenvPy -c "import onnx_asr, fastapi, soundfile" 2>$null | Out-Null
+        & $VenvPy -c "import tinyasr, fastapi, uvicorn, soundfile, python_multipart" 2>$null | Out-Null
         return ($LASTEXITCODE -eq 0)
     } catch { return $false }
 }
 
 function Test-ModelReady {
     if (-not (Test-Path $ModelDir)) { return $false }
-    $f = Get-ChildItem $ModelDir -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 1MB } | Select-Object -First 1
-    return ($null -ne $f)
+    $f = @(Get-ChildItem $ModelDir -File -Filter "*.gz" -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 1MB })
+    return ($f.Count -ge 4)
 }
 
 function Test-Ffmpeg {
@@ -152,7 +151,7 @@ function Build-Plan {
         need = (-not $ff.ok); size = 100
     }
     $items += @{
-        id = "python"; name = "Python 3.10-3.13"
+        id = "python"; name = "Python 3.12-3.13"
         status = if ($venv) { "Found: project venv" } elseif ($py.ok) { "Found: Python $($py.ver)" } else { "Not found" }
         plan = if ($venv) { "Use existing venv" } elseif ($py.ok) { "Create venv from system Python" } else { "Download uv + project-local Python 3.12 (~40 MB)" }
         need = ((-not $venv) -and (-not $py.ok)); size = 40
@@ -411,7 +410,9 @@ function Install-Everything {
         $needStt = -not ((Test-VenvReady) -and (Test-ModelReady))
         if ($needStt) {
             $py = Get-PythonInfo
-            if (-not (Test-Path $VenvPy)) {
+            $venvReady = Test-VenvReady
+            if (-not $venvReady) {
+                if (Test-Path $VenvPy) { Remove-Item (Join-Path $Root "tools\venv") -Recurse -Force }
                 if ($py.ok) {
                     Invoke-Step "python" "Creating Python venv from system Python $($py.ver)" {
                         & $py.exe @($py.pre) -m venv (Join-Path $Root "tools\venv")

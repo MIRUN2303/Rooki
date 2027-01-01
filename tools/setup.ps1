@@ -11,7 +11,6 @@ function Find-SystemPython {
     $candidates = @()
     if ($PythonExe) { $candidates += @{ exe = $PythonExe; pre = @() } }
     $candidates += @{ exe = "py"; pre = @("-3.12") }
-    $candidates += @{ exe = "py"; pre = @("-3.11") }
     $candidates += @{ exe = "py"; pre = @("-3.13") }
     $candidates += @{ exe = "python"; pre = @() }
     foreach ($c in $candidates) {
@@ -20,7 +19,7 @@ function Find-SystemPython {
             if ($LASTEXITCODE -ne 0 -or -not $ver) { continue }
             $parts = "$ver".Trim().Split(".")
             $maj = [int]$parts[0]; $min = [int]$parts[1]
-            if ($maj -eq 3 -and $min -ge 10 -and $min -le 13) {
+            if ($maj -eq 3 -and $min -ge 12 -and $min -le 13) {
                 return @{ exe = $c.exe; pre = $c.pre; ver = "$maj.$min" }
             }
         } catch { }
@@ -28,14 +27,25 @@ function Find-SystemPython {
     return $null
 }
 
-if (-not (Test-Path $py)) {
+$needVenv = $true
+if (Test-Path $py) {
+    $venvVer = & $py -c "import sys; print(str(sys.version_info[0])+'.'+str(sys.version_info[1]))" 2>$null
+    if ($LASTEXITCODE -eq 0 -and $venvVer -match '^3\.(12|13)$') {
+        $needVenv = $false
+    } else {
+        Write-Host "Existing venv uses Python $venvVer; TinyASR needs 3.12+ - recreating ..."
+        Remove-Item $venv -Recurse -Force
+    }
+}
+
+if ($needVenv) {
     $p = Find-SystemPython
     if ($p) {
         Write-Host "Creating venv at $venv with Python $($p.ver) ..."
         & $p.exe @($p.pre) -m venv $venv
         if ($LASTEXITCODE -ne 0) { throw "Could not create venv with $($p.exe)" }
     } else {
-        Write-Host "No Python 3.10-3.13 found - using uv to provision a project-local Python 3.12 ..."
+        Write-Host "No Python 3.12-3.13 found - using uv to provision a project-local Python 3.12 ..."
         $uvDir = Join-Path $PSScriptRoot "uv"
         $uv = Join-Path $uvDir "uv.exe"
         if (-not (Test-Path $uv)) {
@@ -57,19 +67,15 @@ if (-not (Test-Path $py)) {
 
 if (-not (Test-Path $py)) { throw "venv python missing at $py" }
 
-Write-Host "Installing pip packages (TinyASR via onnx-asr + FastAPI) ..."
+Write-Host "Installing pip packages (TinyASR 0.3.0 + FastAPI) ..."
 & $py -m pip install --upgrade pip
-& $py -m pip install "onnx-asr[cpu,hub]" fastapi uvicorn soundfile
-# TinyASR support is newer than the last PyPI release; install main until 0.14+ ships.
-& $py -m pip install "git+https://github.com/istupakov/onnx-asr"
-if ($LASTEXITCODE -ne 0) {
-    Write-Warning "Could not install onnx-asr from git (Git missing or offline) - keeping the PyPI release installed above."
-}
+& $py -m pip install "tinyasr==0.3.0" fastapi uvicorn soundfile python-multipart
+if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
 
 Write-Host ""
-Write-Host "Downloading TinyASR model (~46MB int4) into tools\models ..."
-$env:HF_HOME = Join-Path $PSScriptRoot "models\hf"
-& $py -c "import onnx_asr; onnx_asr.load_model('istupakov/tinyasr-onnx', subfolder='en-ru-uk', quantization='int4')"
+Write-Host "Downloading/verifying TinyASR models (~77 MB) into tools\models\tinyasr ..."
+& $py (Join-Path $root "stt_server.py") --download-models
+if ($LASTEXITCODE -ne 0) { throw "TinyASR model download failed" }
 
 Write-Host ""
 Write-Host "Done. Start the server with:  tools\venv\Scripts\python.exe stt_server.py"

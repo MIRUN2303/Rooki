@@ -20,7 +20,7 @@
   <img src="https://img.shields.io/badge/TypeScript-5-3178c6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript" />
   <img src="https://img.shields.io/badge/Vite-6-646cff?style=flat-square&logo=vite&logoColor=white" alt="Vite 6" />
   <img src="https://img.shields.io/badge/Electron-28-47848f?style=flat-square&logo=electron&logoColor=white" alt="Electron" />
-  <img src="https://img.shields.io/badge/Speech-TinyASR%20ONNX-22c55e?style=flat-square" alt="Local speech-to-text" />
+  <img src="https://img.shields.io/badge/Speech-TinyASR-22c55e?style=flat-square" alt="Local speech-to-text" />
   <img src="https://img.shields.io/badge/LLM-Ollama%20%7C%20Groq%20%7C%20Gemini-f59e0b?style=flat-square" alt="AI providers: Ollama, Groq, Gemini" />
 </p>
 
@@ -28,7 +28,7 @@
 
 ## What is ROOKI?
 
-**ROOKI** is an open-source, voice-controlled **AI desktop assistant** built with **Electron, React, TypeScript and Vite**. It runs as a sleek Windows desktop app: always-on voice capture with local **speech-to-text (TinyASR ONNX)**, natural spoken replies, persistent memory, and an AI agent that can actually operate tools on your computer.
+**ROOKI** is an open-source, voice-controlled **AI desktop assistant** built with **Electron, React, TypeScript and Vite**. It runs as a sleek Windows desktop app: always-on voice capture with local **speech-to-text (TinyASR, English + Tamil/Indic)**, natural spoken replies, persistent memory, and an AI agent that can actually operate tools on your computer.
 
 Unlike a plain chatbot, ROOKI lives on your desktop with a real interface: a **research dock**, **image results**, **calendar & reminders**, **interactive map with live-location routing**, **YouTube Music/Video player with queueing**, **chart + diagram panels**, and a **minimized floating mini-card** that keeps a live audio wave, chat history and notifications visible while other windows are in use.
 
@@ -39,7 +39,7 @@ Unlike a plain chatbot, ROOKI lives on your desktop with a real interface: a **r
 ## Key Features
 
 - **Always-on voice conversation** — speaks, listens, supports barge-in ("stop"), and captures the first utterance after every reply without repeating yourself.
-- **Local speech-to-text** — TinyASR ONNX int4 running in a local FastAPI server on port `8765`; no cloud STT needed for transcription.
+- **Local speech-to-text** — TinyASR 0.3.0 with English + Tamil/Telugu/Kannada/Malayalam packs in a local FastAPI server on port `8765`; Tamil and English are auto-detected, no cloud STT needed.
 - **Configurable AI brain** — local **Ollama** or cloud **Groq / Gemini** through one provider layer, with tool calling, planning and structured output.
 - **Long-term memory** — remembers facts, preferences, names and projects; recall, decay and session summaries across restarts.
 - **AI diagram painter** — requests like *"draw a diagram of the water cycle"* fetch a reference image and paint the left panel with **reference-traced curved brush strokes** while showing the source reference on the right.
@@ -61,7 +61,7 @@ Unlike a plain chatbot, ROOKI lives on your desktop with a real interface: a **r
 |---|---|
 | Desktop shell | **Electron 28** (Windows tray, floating window, IPC, auto service orchestration) |
 | UI | **React 18**, **TypeScript 5**, **Vite 6**, custom CSS |
-| STT | **Python FastAPI + TinyASR ONNX** (`onnx-asr`), local model cached in `tools/models` |
+| STT | **Python FastAPI + TinyASR 0.3.0** (`tinyasr`), verified English + Indic models in `tools/models/tinyasr` |
 | LLM providers | **Ollama** (local), **Groq**, **Gemini** |
 | Map | **Leaflet** + routing/geocoding |
 | Agent bridge | **Node.js** local server on port `8766` + **Playwright** Chromium for browser/image work |
@@ -71,7 +71,7 @@ Unlike a plain chatbot, ROOKI lives on your desktop with a real interface: a **r
 
 ## Quick Start (Windows)
 
-> Full fresh-device instructions live in **[SETUP.md](SETUP.md)**. Requirements: Windows 10/11, ~3 GB free disk. Node.js 20/22 and Python 3.11/3.12 are detected if present; if missing, setup installs portable copies inside the project folder.
+> Full fresh-device instructions live in **[SETUP.md](SETUP.md)**. Requirements: Windows 10/11, ~3 GB free disk. Node.js 20/22 and Python 3.12/3.13 are detected if present; if missing, setup installs portable copies inside the project folder.
 
 ```powershell
 # 1. Clone
@@ -116,7 +116,7 @@ npm run desktop:build # package a Windows installer via electron-builder
 src/                 React + TypeScript app (App, voice pipeline, scheduler,
                      map, panels, tools, memory, providers, UI control, layout)
 electron/            Desktop shell (main.cjs, preload, floater mini-card)
-stt_server.py        Local TinyASR speech-to-text server
+stt_server.py        Local TinyASR speech-to-text server (English + Tamil/Indic)
 tools/agent/         Local agent bridge (server.mjs, Playwright paint studio)
 setup.cmd            One-click setup launcher (opens tools/setup_gui.ps1 window)
 tools/setup_gui.ps1  Setup GUI: detects installed tools, asks approval, installs
@@ -138,7 +138,7 @@ SETUP.md             Complete fresh-machine provisioning + gates
 
 ## Search & Topic Keywords
 
-`ai-desktop-assistant` · `voice-assistant` · `windows-assistant` · `electron` · `react` · `typescript` · `vite` · `open-source-ai` · `local-first` · `speech-to-text` · `tinyasr` · `onnx` · `ai-agent` · `tool-calling` · `ollama` · `groq` · `gemini` · `diagram-generator` · `calendar` · `reminders` · `leaflet-map` · `youtube-music-player` · `personal-assistant` · `productivity-app`
+`ai-desktop-assistant` · `voice-assistant` · `windows-assistant` · `electron` · `react` · `typescript` · `vite` · `open-source-ai` · `local-first` · `speech-to-text` · `tinyasr` · `tamil-speech-recognition` · `ai-agent` · `tool-calling` · `ollama` · `groq` · `gemini` · `diagram-generator` · `calendar` · `reminders` · `leaflet-map` · `youtube-music-player` · `personal-assistant` · `productivity-app`
 
 ---
 
