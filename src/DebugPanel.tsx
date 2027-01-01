@@ -1,4 +1,6 @@
+import { useEffect, useState } from "react";
 import { LLM_TRACE, lastLlmError } from "./memory";
+import { getDebugEvents, subscribeDebug, type DebugEvent } from "./debugLog";
 import type { TurnTrace, CognitiveDebug } from "./pipeline";
 
 /* developer-only inspection panel — shows the full cognitive lifecycle:
@@ -19,9 +21,13 @@ interface FullCognitiveDebug extends CognitiveDebug {
 }
 
 export default function DebugPanel({ trace, open }: { trace: TurnTrace[]; open: boolean }) {
+  const [, bump] = useState(0);
+  const [showLog, setShowLog] = useState(true);
+  useEffect(() => subscribeDebug(() => bump((v) => v + 1)), []);
   const t = trace[trace.length - 1];
   const last = LLM_TRACE[LLM_TRACE.length - 1];
   if (!open) return null;
+  const live: DebugEvent[] = getDebugEvents().slice(-120).reverse();
 
   /* primary trace rows */
   const rows: [string, string][] = t
@@ -110,6 +116,29 @@ export default function DebugPanel({ trace, open }: { trace: TurnTrace[]; open: 
         </div>
       ))}
       {t && <div className="dbg-in">"{t.input}"</div>}
+      <div className="dbg-live-head">
+        <span>── LIVE LOG ({live.length}) ──</span>
+        <button type="button" className="dbg-live-toggle" onClick={() => setShowLog((v) => !v)}>
+          {showLog ? "hide" : "show"}
+        </button>
+      </div>
+      {showLog && (
+        <div className="dbg-live">
+          {live.length === 0 && <div className="dbg-live-empty">no events yet</div>}
+          {live.map((e, i) => (
+            <div className={`dbg-live-row cat-${e.cat}`} key={`${e.ts}-${i}`}>
+              <span className="dbg-live-time">
+                {new Date(e.ts).toLocaleTimeString("en-US", { hourCycle: "h23", hour: "2-digit", minute: "2-digit", second: "2-digit" })}
+              </span>
+              <span className="dbg-live-cat">{e.cat}</span>
+              <span className="dbg-live-msg">
+                {e.msg}
+                {e.detail ? <em> — {e.detail}</em> : null}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

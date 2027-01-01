@@ -3,6 +3,7 @@ import { useBentoGlow } from "./useBentoGlow";
 import type { Bi, ChartData, Lang, ResearchResult, SourceRef, Stat } from "./engine";
 import { findSimilarImages, type ImageRef } from "./research";
 import type { MediaItem } from "./tools";
+import { logDebug } from "./debugLog";
 
 
 const PALETTE = ["#7c5cff", "#35e0ff", "#c86bff", "#4d7fff", "#8b7dff", "#58eaff"];
@@ -784,7 +785,12 @@ function MediaWidget({
   useEffect(() => {
     setQueueState(baseQueue);
   }, [baseQueue]);
+  const lastPlayingRef = useRef<boolean | null>(null);
   const reportPlaying = (playing: boolean) => {
+    if (lastPlayingRef.current !== playing) {
+      lastPlayingRef.current = playing;
+      logDebug("music", playing ? "playing" : "paused/stopped", titleRef.current);
+    }
     window.dispatchEvent(new CustomEvent("rooki-media-state", { detail: { playing } }));
   };
 
@@ -794,6 +800,14 @@ function MediaWidget({
       ? queue[idx].videoId
       : media?.embedUrl?.match(/embed\/([a-zA-Z0-9_-]{11})/)?.[1];
   const currentTitle = queue?.[idx]?.title ?? media?.track?.title ?? media?.query ?? "";
+  const titleRef = useRef("");
+  titleRef.current = currentTitle;
+
+  useEffect(() => {
+    if (!currentId) return;
+    logDebug("music", `track ${idx + 1}/${queue?.length ?? 1} loaded`, `${currentTitle} [${currentId}]`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentId, idx]);
 
   /* reset index only when a NEW search replaces the item (queue appends keep position) */
   const mediaKey = `${media?.kind ?? ""}|${media?.query ?? ""}|${media?.embedUrl ?? ""}`;
@@ -867,6 +881,7 @@ function MediaWidget({
             const nextQueue = [...queueState, item];
             setQueueState(nextQueue);
             onQueueChange?.(nextQueue);
+            logDebug("music", `queued (${nextQueue.length} total)`, item.title);
           }
           flag.__rookiMediaQueued = item;
           flag.__rookiMediaHandled = true;
@@ -928,7 +943,7 @@ function MediaWidget({
             <iframe
               key={`${currentId}-${idx}`}
               ref={frameRef}
-              src={`https://www.youtube.com/embed/${currentId}?autoplay=1&enablejsapi=1&rel=0`}
+              src={`https://www.youtube.com/embed/${currentId}?autoplay=1&enablejsapi=1&rel=0&origin=${encodeURIComponent(window.location.origin)}`}
               title={currentTitle}
               allow="autoplay; encrypted-media; picture-in-picture"
               allowFullScreen

@@ -62,6 +62,8 @@ public static class Native {
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
   [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
   [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
   [DllImport("user32.dll", SetLastError = true)] public static extern bool OpenClipboard(IntPtr h);
@@ -665,6 +667,18 @@ function Start-WhatsAppWindow {
   }
   return $null
 }
+function Get-OcrLinesFromFile([string]$Path) {
+  try {
+    if (-not (Test-Path -LiteralPath $Path)) { return @() }
+    $ocr = Join-Path $PSScriptRoot "ocr.ps1"
+    $raw = & powershell.exe -NoProfile -Sta -ExecutionPolicy Bypass -File $ocr -Path $Path 2>$null
+    $txt = (@($raw) -join "`n").Trim()
+    if (-not $txt) { return @() }
+    $parsed = ConvertFrom-Json -InputObject $txt
+    if ($null -eq $parsed) { return @() }
+    return @($parsed | ForEach-Object { $_ })
+  } catch { return @() }
+}
 function Get-ScreenOcrLines {
   try {
     if (-not $script:HasDrawing) { return $null }
@@ -676,15 +690,52 @@ function Get-ScreenOcrLines {
     $tmp = Join-Path $env:TEMP ("rooki-ocr-" + [Guid]::NewGuid().ToString("N") + ".png")
     $bmp.Save($tmp, [System.Drawing.Imaging.ImageFormat]::Png)
     $bmp.Dispose()
-    $ocr = Join-Path $PSScriptRoot "ocr.ps1"
-    $raw = & powershell.exe -NoProfile -Sta -ExecutionPolicy Bypass -File $ocr -Path $tmp 2>$null
+    $lines = @(Get-OcrLinesFromFile $tmp)
     Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue
-    $txt = (@($raw) -join "`n").Trim()
-    if (-not $txt) { return $null }
-    $lines = @($txt | ConvertFrom-Json)
     if (-not $lines.Count) { return $null }
     return $lines
   } catch { return $null }
+}
+# Read a window's own pixels via PrintWindow (works while another ROOKI
+# overlay is on top and for WebView2 apps whose UIA tree is empty). Lines are
+# mapped to screen coordinates so they match cursor/click regions.
+function Get-WindowOcrData([IntPtr]$h) {
+  if (-not $script:HasDrawing -or $h -eq [IntPtr]::Zero) { return $null }
+  try {
+    $wr = New-Object Native+RECT
+    if (-not [Native]::GetWindowRect($h, [ref]$wr)) { return $null }
+    $ww = [int]($wr.Right - $wr.Left); $wh = [int]($wr.Bottom - $wr.Top)
+    if ($ww -lt 120 -or $wh -lt 120 -or $ww -gt 8000 -or $wh -gt 8000) { return $null }
+    $bmp = New-Object System.Drawing.Bitmap $ww, $wh
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $hdc = $g.GetHdc()
+    $ok = $false
+    try { $ok = [Native]::PrintWindow($h, $hdc, 2) } finally { $g.ReleaseHdc($hdc); $g.Dispose() }
+    if (-not $ok) { $bmp.Dispose(); return $null }
+    $tmp = Join-Path $env:TEMP ("rooki-win-" + [Guid]::NewGuid().ToString("N") + ".png")
+    $bmp.Save($tmp, [System.Drawing.Imaging.ImageFormat]::Png)
+    $bmp.Dispose()
+    $raw = @(Get-OcrLinesFromFile $tmp)
+    Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue
+    $lines = @()
+    foreach ($l in $raw) {
+      if ($null -eq $l) { continue }
+      $lx = 0; $ly = 0; $lw = 0; $lh = 0
+      try { $lx = [int]$l.x; $ly = [int]$l.y; $lw = [int]$l.w; $lh = [int]$l.h } catch { continue }
+      $lines += [ordered]@{ x = $lx + [int]$wr.Left; y = $ly + [int]$wr.Top; w = $lw; h = $lh; text = "$($l.text)" }
+    }
+    $ordered = @($lines | Sort-Object @{ Expression = { [int]$_.y } }, @{ Expression = { [int]$_.x } })
+    $text = (@($ordered | ForEach-Object { $_.text }) -join "`n").Trim()
+    return [ordered]@{ left = [int]$wr.Left; top = [int]$wr.Top; width = $ww; height = $wh; lines = @($ordered); text = $text }
+  } catch { return $null }
+}
+function Get-WaOcrLines([IntPtr]$h) {
+  $d = Get-WindowOcrData $h
+  if ($null -ne $d) {
+    $ls = @($d.lines)
+    if ($ls.Count -gt 0) { return $ls }
+  }
+  return Get-ScreenOcrLines
 }
 function Get-NormText([string]$s) {
   return (("$s".ToLower() -replace '[^\p{L}\p{N}]+', ' ').Trim())
@@ -715,24 +766,137 @@ function Get-EditDistance([string]$a, [string]$b) {
   }
   return $prev[$b.Length]
 }
-function Test-OcrContact($lines, [string]$contact, [int]$x0, [int]$y0, [int]$x1, [int]$y1) {
-  $header = Get-NormText (Get-OcrRegionText $lines $x0 $y0 $x1 $y1)
-  if (-not $header) { return $false }
-  $need = Get-NormText $contact
-  if (-not $need) { return $true }
-  if ($header.Contains($need)) { return $true }
-  $htoks = @($header -split ' ' | Where-Object { $_ })
-  $ntoks = @($need -split ' ' | Where-Object { $_.Length -ge 2 })
-  if (-not $ntoks.Count) { return $true }
-  foreach ($t in $ntoks) {
-    $found = $false
-    foreach ($h in $htoks) {
-      if ($h -eq $t) { $found = $true; break }
-      if ($t.Length -ge 4 -and $h.Length -ge 4 -and (Get-EditDistance $t $h) -le 1) { $found = $true; break }
+function Get-WaContactScore([string]$candidate, [string]$contact) {
+  $a = Get-NormText $candidate
+  $b = Get-NormText $contact
+  if (-not $a -or -not $b) { return 0 }
+  if ($a -eq $b) { return 100 }
+  $an = $a -replace ' ', ''
+  $bn = $b -replace ' ', ''
+  if ($an -eq $bn) { return 98 }
+  if ($an.StartsWith($bn) -or $an.Contains($bn)) {
+    $diff = [Math]::Abs($an.Length - $bn.Length)
+    return [Math]::Max(70, 94 - [Math]::Min(20, $diff * 2))
+  }
+  if ($bn.Length -ge 3 -and $bn.StartsWith($an)) {
+    $diff = [Math]::Abs($bn.Length - $an.Length)
+    return [Math]::Max(60, 88 - [Math]::Min(20, $diff * 2))
+  }
+  $d = Get-EditDistance $an $bn
+  $maxLen = [Math]::Max($an.Length, $bn.Length)
+  if ($maxLen -gt 0) {
+    $sim = 1.0 - ($d / [double]$maxLen)
+    if ($sim -ge 0.70) { return [int]($sim * 85) }
+  }
+  $ntoks = @($b -split ' ' | Where-Object { $_.Length -ge 2 })
+  $ctoks = @($a -split ' ' | Where-Object { $_.Length -ge 2 })
+  if ($ntoks.Count -and $ctoks.Count) {
+    $matched = 0
+    foreach ($t in $ntoks) {
+      foreach ($c in $ctoks) {
+        if ($c -eq $t -or ($t.Length -ge 4 -and $c.Length -ge 4 -and (Get-EditDistance $t $c) -le 1) -or ($t.Length -ge 4 -and $c.StartsWith($t))) { $matched++; break }
+      }
     }
-    if (-not $found) { return $false }
+    if ($matched -eq $ntoks.Count) { return 68 }
+  }
+  return 0
+}
+function Test-WaStaticText([string]$text) {
+  $n = Get-NormText $text
+  if (-not $n) { return $true }
+  if ($n -match '^(?:\d{1,4}(?: \d{1,2})?(?: am| pm)?|\d{1,2} \d{1,2} \d{2,4}|am|pm|today|yesterday|mon|tue|wed|thu|fri|sat|sun|monday|tuesday|wednesday|thursday|friday|saturday|sunday)$') { return $true }
+  if ($n -match '^(?:chats|archived|archive|all|unread|favourites|favorites|groups|communities|status|channels|calls|you|settings|profile|new chat|search|search or start a new chat|type a message|message|online|typing|last seen|recording audio|attach|emoji|menu|back|close|minimise|maximize|restore|messages|whatsapp|meta ai|business|pinned|muted|draft|photo|video|voice message|document|sticker|gif)$') { return $true }
+  if ($n -match '^\d+$') { return $true }
+  if ($n -match '^(?:message|search)\b' -and $n.Length -lt 40) { return $true }
+  return $false
+}
+function Test-OcrContact($lines, [string]$contact, [int]$x0, [int]$y0, [int]$x1, [int]$y1) {
+  $need = Get-NormText $contact
+  if (-not $need) { return $false }
+  $best = 0
+  $regionParts = @()
+  foreach ($l in @($lines)) {
+    if ($null -eq $l) { continue }
+    $lw = [int]$l.w; $lh = [int]$l.h
+    $cx = [int]$l.x + [int]($lw / 2); $cy = [int]$l.y + [int]($lh / 2)
+    if ($cx -lt $x0 -or $cx -gt $x1 -or $cy -lt $y0 -or $cy -gt $y1) { continue }
+    $t = "$($l.text)".Trim()
+    if (-not $t) { continue }
+    $regionParts += $t
+    $s = Get-WaContactScore $t $contact
+    if ($s -gt $best) { $best = $s }
+  }
+  if (-not $regionParts.Count) { return $false }
+  $whole = Get-WaContactScore (($regionParts -join ' ')) $contact
+  if ($whole -gt $best) { $best = $whole }
+  if ($best -lt 65) {
+    $header = Get-NormText ($regionParts -join ' ')
+    $ntoks = @($need -split ' ' | Where-Object { $_.Length -ge 2 })
+    $htoks = @($header -split ' ' | Where-Object { $_ })
+    if ($ntoks.Count) {
+      $all = $true
+      foreach ($t in $ntoks) {
+        $found = $false
+        foreach ($h in $htoks) {
+          if ($h -eq $t -or ($t.Length -ge 4 -and $h.Length -ge 4 -and (Get-EditDistance $t $h) -le 1)) { $found = $true; break }
+        }
+        if (-not $found) { $all = $false; break }
+      }
+      if ($all) { return $true }
+    }
+    return $false
   }
   return $true
+}
+function Find-WaContactLine($lines, [string]$contact, [int]$x0, [int]$x1, [int]$y0, [int]$y1) {
+  $best = $null; $bestScore = 0
+  foreach ($l in @($lines)) {
+    if ($null -eq $l) { continue }
+    $lw = [int]$l.w; $lh = [int]$l.h
+    $cx = [int]$l.x + [int]($lw / 2); $cy = [int]$l.y + [int]($lh / 2)
+    if ($cx -lt $x0 -or $cx -gt $x1 -or $cy -lt $y0 -or $cy -gt $y1) { continue }
+    $t = "$($l.text)".Trim()
+    if ($t.Length -lt 2 -or (Test-WaStaticText $t)) { continue }
+    $score = Get-WaContactScore $t $contact
+    if ($score -gt $bestScore) {
+      $bestScore = $score
+      $best = [ordered]@{ score = $score; text = $t; x = $cx; y = $cy; width = $lw; height = $lh }
+    }
+  }
+  if ($bestScore -lt 55) { return $null }
+  return $best
+}
+function Get-WaVisibleNames($lines, [int]$x0, [int]$x1, [int]$y0, [int]$y1) {
+  $seen = @{}; $out = @()
+  $items = @()
+  foreach ($l in @($lines)) {
+    if ($null -eq $l) { continue }
+    $lw = [int]$l.w; $lh = [int]$l.h
+    $cx = [int]$l.x + [int]($lw / 2); $cy = [int]$l.y + [int]($lh / 2)
+    if ($cx -lt $x0 -or $cx -gt $x1 -or $cy -lt $y0 -or $cy -gt $y1) { continue }
+    $t = "$($l.text)".Trim()
+    if ($t.Length -lt 2 -or (Test-WaStaticText $t)) { continue }
+    if ($t.Length -gt 64) { continue }
+    $items += [ordered]@{ text = $t; y = $cy }
+  }
+  foreach ($it in ($items | Sort-Object y)) {
+    $k = Get-NormText $it.text
+    if (-not $k -or $seen.ContainsKey($k)) { continue }
+    $seen[$k] = $true
+    $out += $it.text
+  }
+  return @($out)
+}
+function Invoke-WaScroll([int]$x, [int]$y, [string]$direction, [int]$amount) {
+  [void][Native]::SetCursorPos($x, $y)
+  Start-Sleep -Milliseconds 90
+  $delta = if ($direction -eq 'up') { 120 } else { -120 }
+  $wheel = [BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$delta), 0)
+  for ($i = 0; $i -lt $amount; $i++) {
+    [Native]::mouse_event([uint32]0x0800, 0, 0, $wheel, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 55
+  }
+  Start-Sleep -Milliseconds 280
 }
 function Invoke-WaClick([int]$x, [int]$y) {
   [void][Native]::SetCursorPos($x, $y)
@@ -1409,7 +1573,29 @@ switch ($tool) {
     $img = $null
     if ("$($args_.image)" -ne 'false') { $img = Get-CaptureJpeg }
     if ($null -eq $img -and $els.Count -eq 0 -and -not $active) { Fail "could not capture the screen (needs an interactive desktop session)" $false }
-    $data = [ordered]@{ width = $w; height = $h; activeWindow = $active; elements = $els; hasImage = ($null -ne $img) }
+    $ocrLines = @(); $ocrText = ""
+    if ($els.Count -lt 24 -or $active -match '(?i)whatsapp') {
+      $target = [Native]::GetForegroundWindow()
+      if ($active -match '(?i)whatsapp') {
+        $wa = Get-WhatsAppWindow
+        if ($wa) { $target = [IntPtr]$wa.MainWindowHandle }
+      }
+      $wd = $null
+      if ($target -ne [IntPtr]::Zero) { $wd = Get-WindowOcrData $target }
+      if ($null -ne $wd) {
+        $ocrLines = @($wd.lines)
+        $ocrText = "$($wd.text)"
+      } else {
+        $sl = Get-ScreenOcrLines
+        if ($null -ne $sl) {
+          $ocrLines = @($sl | Sort-Object @{ Expression = { [int]$_.y } }, @{ Expression = { [int]$_.x } })
+          $ocrText = (@($ocrLines | ForEach-Object { "$($_.text)" }) -join "`n").Trim()
+        }
+      }
+      if ($ocrText.Length -gt 8000) { $ocrText = $ocrText.Substring(0, 8000) }
+      if ($ocrLines.Count -gt 200) { $ocrLines = @($ocrLines | Select-Object -First 200) }
+    }
+    $data = [ordered]@{ width = $w; height = $h; activeWindow = $active; elements = $els; hasImage = ($null -ne $img); text = $ocrText; lines = @($ocrLines) }
     if ($null -ne $img) { $data.imageDataUrl = $img }
     Out-J ([ordered]@{ ok = $true; data = $data; verified = $true })
   }
@@ -1462,47 +1648,120 @@ switch ($tool) {
     $dpi = 96
     try { $d = [Native]::GetDpiForWindow($h); if ($d -ge 72) { $dpi = [int]$d } } catch { }
     $scale = $dpi / 96.0
+
+    # every read uses PrintWindow pixels of the WhatsApp window itself, mapped to
+    # screen coords, so ROOKI's always-on-top overlay can never hide the header
+    $winData = Get-WindowOcrData $h
+    $lines = if ($null -ne $winData) { @($winData.lines) } else { Get-ScreenOcrLines }
+    $ocrAvailable = ($null -ne $lines -and @($lines).Count -gt 0)
+    $leftEdge = [int]$cx
+    $leftRight = [int]($cx + $cw * 0.34)
+    $searchLeft = [int]($cx + $cw * 0.03); $searchRight = [int]($cx + $cw * 0.34)
+    $searchTop = [int]($cy + $ch * 0.05); $searchBottom = [int]($cy + $ch * 0.19)
+    $listTop = [int]($cy + $ch * 0.19); $listBottom = [int]($cy + $ch - 1)
     $hx0 = [int]($cx + $cw * 0.36); $hx1 = [int]($cx + $cw - 1); $hy1 = [int]($cy + $ch * 0.125)
 
-    # open the contact via search -> first chat (verify the search box actually
-    # has focus before pressing Enter, so text can never go into the composer)
-    $ocrAvailable = $false
     $searchX = [int]($cx + $cw * 0.19); $searchY = [int]($cy + $ch * 0.15)
-    $searchLeft = [int]($cx + $cw * 0.04); $searchRight = [int]($cx + $cw * 0.33)
-    $searchTop = [int]($cy + $ch * 0.08); $searchBottom = [int]($cy + $ch * 0.22)
-    $searchOk = $false
-    for ($try = 0; $try -lt 3 -and -not $searchOk; $try++) {
-      Invoke-WaClick $searchX $searchY
-      Start-Sleep -Milliseconds 350
-      [void](Send-KeyCombo "ctrl+a")
-      if (-not (Invoke-PasteText $contact)) { Fail "could not copy the contact name to the clipboard" $false }
-      Start-Sleep -Milliseconds 700
-      $sr = Get-ScreenOcrLines
-      if ($null -ne $sr) {
-        $ocrAvailable = $true
-        $searchText = Get-NormText (Get-OcrRegionText $sr $searchLeft $searchTop $searchRight $searchBottom)
-        if ($searchText -match 'search or start|stronger|start a new chat') { $searchOk = $false }
-        else { $searchOk = $true }
-      } else {
-        $searchOk = $true
+    if ($ocrAvailable) {
+      foreach ($l in @($lines)) {
+        if ($null -eq $l) { continue }
+        $lw = [int]$l.w; $lh = [int]$l.h
+        $lcx = [int]$l.x + [int]($lw / 2); $lcy = [int]$l.y + [int]($lh / 2)
+        if ($lcx -lt $searchLeft -or $lcx -gt $searchRight -or $lcy -lt $searchTop -or $lcy -gt $searchBottom) { continue }
+        if ("$($l.text)" -match '(?i)search|new chat') { $searchX = $lcx; $searchY = $lcy; break }
       }
     }
-    if (-not $searchOk) { Fail "could not focus the WhatsApp search box for '$contact'" $false }
-    [void](Send-KeyCombo "enter")
-    Start-Sleep -Milliseconds 1300
 
-    $lines = Get-ScreenOcrLines
-    $ocrAvailable = ($ocrAvailable -or ($null -ne $lines))
+    # open the contact: focus search, paste the name, click the matching result
+    # row; Enter is the fallback only when no row matched in the OCR layout
     $header = ""
-    $headerOk = $null
-    if ($ocrAvailable) {
-      $header = (Get-OcrRegionText $lines $hx0 $cy $hx1 $hy1).Trim()
-      $headerOk = if ($header) { Test-OcrContact $lines $contact $hx0 $cy $hx1 $hy1 } else { $false }
+    $headerOk = $false
+    $opened = $false
+    $lastHeader = ""
+    $lastLines = $lines
+    for ($try = 0; $try -lt 2 -and -not $opened; $try++) {
+      Invoke-WaClick $searchX $searchY
+      Start-Sleep -Milliseconds 320
+      [void](Send-KeyCombo "ctrl+a")
+      if (-not (Invoke-PasteText $contact)) { Fail "could not copy the contact name to the clipboard" $false }
+      Start-Sleep -Milliseconds 850
+      $sr = Get-WaOcrLines $h
+      if ($null -eq $sr -or @($sr).Count -eq 0) { Fail "could not read the WhatsApp window (OCR unavailable)" $false }
+      $ocrAvailable = $true
+      $lastLines = $sr
+      $searchText = Get-OcrRegionText $sr $searchLeft $searchTop $searchRight $searchBottom
+      $searchNorm = Get-NormText $searchText
+      if (-not $searchNorm -or $searchNorm -match 'search or start|start a new chat') { continue }
+      if ((Get-WaContactScore $searchText $contact) -lt 55) { continue }
+      $row = $null
+      for ($wt = 0; $wt -lt 3 -and $null -eq $row; $wt++) {
+        $row = Find-WaContactLine $sr $contact $leftEdge $leftRight $listTop $listBottom
+        if ($null -eq $row) { Start-Sleep -Milliseconds 320; $sr = Get-WaOcrLines $h }
+      }
+      if ($null -ne $row) {
+        Invoke-WaClick ([int]$row.x) ([int]$row.y)
+        Start-Sleep -Milliseconds 1050
+      } else {
+        [void](Send-KeyCombo "enter")
+        Start-Sleep -Milliseconds 1150
+      }
+      $lines = Get-WaOcrLines $h
+      if ($null -eq $lines -or @($lines).Count -eq 0) { continue }
+      $lastLines = $lines
+      $lastHeader = (Get-OcrRegionText $lines $hx0 $cy $hx1 $hy1).Trim()
+      if ($lastHeader -and (Test-OcrContact $lines $contact $hx0 $cy $hx1 $hy1)) {
+        $header = $lastHeader; $headerOk = $true; $opened = $true; break
+      }
+      if ($null -ne $row) {
+        Invoke-WaClick $searchX $searchY
+        Start-Sleep -Milliseconds 280
+        [void](Send-KeyCombo "ctrl+a")
+        if (-not (Invoke-PasteText $contact)) { Fail "could not copy the contact name to the clipboard" $false }
+        Start-Sleep -Milliseconds 800
+        [void](Send-KeyCombo "enter")
+        Start-Sleep -Milliseconds 1150
+        $lines = Get-WaOcrLines $h
+        if ($null -ne $lines -and @($lines).Count -gt 0) {
+          $lastLines = $lines
+          $lastHeader = (Get-OcrRegionText $lines $hx0 $cy $hx1 $hy1).Trim()
+          if ($lastHeader -and (Test-OcrContact $lines $contact $hx0 $cy $hx1 $hy1)) {
+            $header = $lastHeader; $headerOk = $true; $opened = $true; break
+          }
+        }
+      }
     }
-    if ($headerOk -eq $false) {
-      $shown = Get-NormText $header
+    # last resort: clear the search and scan the visible chat list rows
+    if (-not $opened) {
+      Invoke-WaClick $searchX $searchY
+      Start-Sleep -Milliseconds 200
+      [void](Send-KeyCombo "ctrl+a")
+      [void](Send-KeyCombo "backspace")
+      Start-Sleep -Milliseconds 550
+      $lines = Get-WaOcrLines $h
+      if ($null -ne $lines -and @($lines).Count -gt 0) {
+        $lastLines = $lines
+        $row = Find-WaContactLine $lines $contact $leftEdge $leftRight $listTop $listBottom
+        if ($null -ne $row) {
+          Invoke-WaClick ([int]$row.x) ([int]$row.y)
+          Start-Sleep -Milliseconds 1050
+          $lines = Get-WaOcrLines $h
+          if ($null -ne $lines -and @($lines).Count -gt 0) {
+            $lastLines = $lines
+            $lastHeader = (Get-OcrRegionText $lines $hx0 $cy $hx1 $hy1).Trim()
+            if ($lastHeader -and (Test-OcrContact $lines $contact $hx0 $cy $hx1 $hy1)) {
+              $header = $lastHeader; $headerOk = $true; $opened = $true
+            }
+          }
+        }
+      }
+    }
+    if (-not $opened) {
+      $shown = Get-NormText $lastHeader
       if (-not $shown) { $shown = "no visible chat header" }
-      Fail "WhatsApp chat for '$contact' did not open (header shows: $shown; foreground: $([Native]::ForegroundTitle()))" $false
+      $names = @()
+      if ($null -ne $lastLines) { $names = @(Get-WaVisibleNames $lastLines $leftEdge $leftRight $listTop $listBottom | Select-Object -First 10) }
+      $vis = if ($names.Count) { $names -join ', ' } else { 'none' }
+      Fail "WhatsApp chat for '$contact' did not open (header shows: $shown; visible chats: $vis)" $false
     }
 
     if (-not $msg -and -not $file) {
@@ -1520,7 +1779,7 @@ switch ($tool) {
       [void](Send-KeyCombo "ctrl+v")
       Start-Sleep -Milliseconds 1900
       $preview = $false
-      $lines = Get-ScreenOcrLines
+      $lines = Get-WaOcrLines $h
       if ($null -ne $lines) {
         $ocrAvailable = $true
         $capText = Get-OcrRegionText $lines ([int]($cx + $cw * 0.36)) ([int]($cy + $ch * 0.72)) $hx1 ([int]($cy + $ch * 0.90))
@@ -1529,7 +1788,7 @@ switch ($tool) {
           Start-Sleep -Milliseconds 600
           [void](Send-KeyCombo "ctrl+v")
           Start-Sleep -Milliseconds 1700
-          $lines = Get-ScreenOcrLines
+          $lines = Get-WaOcrLines $h
           if ($null -ne $lines) {
             $capText = Get-OcrRegionText $lines ([int]($cx + $cw * 0.36)) ([int]($cy + $ch * 0.72)) $hx1 ([int]($cy + $ch * 0.90))
             $preview = ($capText -match '(?i)caption')
@@ -1547,7 +1806,7 @@ switch ($tool) {
       $sendY = [int]($cy + $ch - 51 * $scale)
       Invoke-WaClick $sendX $sendY
       Start-Sleep -Milliseconds 2000
-      $lines2 = Get-ScreenOcrLines
+      $lines2 = Get-WaOcrLines $h
       $verified = $ocrAvailable
       if ($null -ne $lines2) {
         $capAfter = Get-OcrRegionText $lines2 ([int]($cx + $cw * 0.36)) ([int]($cy + $ch * 0.72)) $hx1 ([int]($cy + $ch * 0.90))
@@ -1556,7 +1815,7 @@ switch ($tool) {
         if ($stillPreview) {
           Invoke-WaClick $sendX $sendY
           Start-Sleep -Milliseconds 1500
-          $lines2 = Get-ScreenOcrLines
+          $lines2 = Get-WaOcrLines $h
           if ($null -ne $lines2) {
             $capAfter = Get-OcrRegionText $lines2 ([int]($cx + $cw * 0.36)) ([int]($cy + $ch * 0.72)) $hx1 ([int]($cy + $ch * 0.90))
             $composerAfter = Get-OcrRegionText $lines2 ([int]($cx + $cw * 0.36)) ([int]($cy + $ch * 0.88)) $hx1 ([int]($cy + $ch - 1))
@@ -1583,7 +1842,7 @@ switch ($tool) {
     Start-Sleep -Milliseconds 250
     [void](Send-KeyCombo "enter")
     Start-Sleep -Milliseconds 1000
-    $lines = Get-ScreenOcrLines
+    $lines = Get-WaOcrLines $h
     $verified = $ocrAvailable
     if ($null -ne $lines) {
       $composerText = (Get-OcrRegionText $lines ([int]($cx + $cw * 0.36)) ([int]($cy + $ch * 0.90)) $hx1 ([int]($cy + $ch - 1))).Trim()
@@ -1594,7 +1853,7 @@ switch ($tool) {
       if ($stillThere) {
         [void](Send-KeyCombo "enter")
         Start-Sleep -Milliseconds 900
-        $lines = Get-ScreenOcrLines
+        $lines = Get-WaOcrLines $h
         if ($null -ne $lines) {
           $composerText = (Get-OcrRegionText $lines ([int]($cx + $cw * 0.36)) ([int]($cy + $ch * 0.90)) $hx1 ([int]($cy + $ch - 1))).Trim()
           $stillThere = ($sample -and (Get-NormText $composerText).Contains($sample))

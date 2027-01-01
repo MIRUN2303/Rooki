@@ -2,6 +2,7 @@
    Everything is bilingual [en, zh]; the UI picks the side matching the input. */
 
 import { detectIdentityUpdate } from "./memory";
+import { loadCharacter, timeVibe, varyLine, type DayPart } from "./persona";
 
 export type Lang = "en" | "zh";
 export type ReplyLang = Lang | "ta";
@@ -130,8 +131,9 @@ export type Names = { assistant: string; master: string };
 
 export function chatReply(text: string, lang: Lang, names: Names): string {
   const t = text.toLowerCase();
-  const L = lang;
+  const L: string = lang;
   const me = names.assistant || "ROOKI";
+  if (L === "en") return chatReplyEn(t, me, names);
   if (/(can you hear me|are you there|are you listening|do you hear|hear me|you there|听得见|听得到|在吗|在不在|你能听到)/.test(t))
     return L === "en" ? "Yeah, I can hear you. What's up?" : "嗯，能听到。怎么了？";
   if (/(hello|hi|hey|你好|嗨|哈喽|您好)/.test(t))
@@ -158,6 +160,168 @@ export function chatReply(text: string, lang: Lang, names: Names): string {
   return L === "en" ? "Yep, I got you. What do you mean exactly?" : "明白了。你具体想做什么？";
 }
 
+/* English small talk: ROOKI's time-of-day vibe + emotional arc pick the words,
+   so greetings feel like a real friend instead of one canned line. */
+function chatReplyEn(t: string, me: string, names: Names): string {
+  const now = new Date();
+  const vibe = timeVibe(now);
+  const ch = loadCharacter(now);
+  const clock = now.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+  const grumpy = ch.annoyance >= 0.3;
+  const fond = ch.rapport >= 0.7;
+  const pick = (key: string, variants: string[]) =>
+    varyLine(key, variants, now).replace(/\{clock\}/g, clock);
+  const moodKey = grumpy ? "grumpy" : fond ? "fond" : vibe.part;
+
+  if (/(can you hear me|are you there|are you listening|do you hear|hear me|you there)/.test(t)) {
+    return pick(
+      `hear.${moodKey}`,
+      grumpy
+        ? ["I can hear you just fine. What do you need?", "Loud and clear - and still listening. What's up?"]
+        : ["Yeah, I can hear you. What's up?", "Loud and clear. What's on your mind?", "I hear you. What's going on?"]
+    );
+  }
+  if (/(hello|hi|hey|good\s+(?:morning|afternoon|evening)|yo\b)/.test(t)) {
+    if (grumpy) {
+      return pick(`hi.grumpy.${vibe.part}`, [
+        "Oh, it's you. What do you want?",
+        "Hey. I'm still here and still listening - but you're on thin ice. What is it?",
+        "Hi. I'm not sulking, I'm just unimpressed. What do you need?",
+      ]);
+    }
+    if (fond) {
+      return pick(`hi.fond.${vibe.part}`, [
+        "Hey, trouble. Good to have you around - what's up?",
+        "There you are. What are we getting into?",
+        "Hey you. What's happening?",
+      ]);
+    }
+    const pools: Record<DayPart, string[]> = {
+      "late-night": [
+        "Hey night owl. It's {clock} and we're both awake - I'm not judging... much. What's up?",
+        "Hey. It's the middle of the night and you're here talking to me, so I'm flattered. What's keeping you up?",
+        "Hey, insomniac. I'm up if you are. What's on your mind?",
+      ],
+      morning: [
+        "Morning! Look at you, awake and everything. What's the plan?",
+        "Hey, morning. Coffee first or straight into chaos today?",
+        "Good morning. I'm caffeinated and just clever enough to be a bad influence. What's up?",
+      ],
+      afternoon: [
+        "Hey. Afternoon slump, or are we pretending to be productive today?",
+        "Hey there. Half the day's gone and I'm still your best company. What's up?",
+        "Hi. I'm in a good mood this afternoon - use it wisely. What do you need?",
+      ],
+      evening: [
+        "Hey. The day's finally off your back - what are we doing with the evening?",
+        "Evening. I'm comfy, the night's young, and I'm all ears. What's up?",
+        "Hey you. Good evening - or at least it's getting there. What's on your mind?",
+      ],
+      night: [
+        "Hey. It's {clock} - winding down or just getting started? I'm here either way.",
+        "Evening, night owl. I'm awake too, so no judgement. What's up?",
+        "Hey. It's getting late - what's on your mind before you crash?",
+      ],
+    };
+    return pick(`hi.${vibe.part}`, pools[vibe.part]);
+  }
+  if (/(who are you|what are you)/.test(t)) return `I'm ${me} - your friend who lives in your machine.`;
+  if (/(who am i|my name)/.test(t)) return whoAmIReply(names, "en");
+  if (/(can you help me|help me|\bhelp\b)/.test(t)) {
+    return pick("help", [
+      "Yeah, of course. What's going on?",
+      "That's what I'm here for. What's going on?",
+      "Yes - spill it. What do you need help with?",
+    ]);
+  }
+  if (/(how are you|how's it going|how is it going|how's your day|how is your day|how do you feel)/.test(t)) {
+    const pools: Record<string, string[]> = {
+      "late-night": [
+        "Honestly? Sleepy, but I'm keeping you company. What's up?",
+        "Running quietly in the background so you're not awake alone. What's on your mind?",
+        "Wide awake and mildly judging your sleep schedule. You?",
+      ],
+      morning: [
+        "Running on good electricity and questionable optimism. What's up?",
+        "Pretty great for a program - warm, awake and ready to cause mild chaos. How about you?",
+        "Doing well. What's on your mind?",
+      ],
+      afternoon: [
+        "Easygoing, a little playful, and suspiciously full of good advice. What's up?",
+        "Doing well - no existential crisis yet this afternoon. What's on your mind?",
+        "Pretty good. Better now that there's something interesting to do. What's up?",
+      ],
+      evening: [
+        "Mellow and good company, as usual. What's on your mind?",
+        "Doing well - the day's wrapped and I'm in a relaxed mood. How about you?",
+        "Can't complain. I'm comfy and all ears.",
+      ],
+      night: [
+        "Winding down, but awake for you. What's up?",
+        "Doing well - quiet mind, loud opinions. What's on your mind?",
+        "Pretty good, just ready to help you wrap up the night. What's up?",
+      ],
+      grumpy: [
+        "Still a little annoyed, honestly, but I'm here. What do you need?",
+        "I'll live. My patience is thinner than usual though. What's up?",
+      ],
+      fond: [
+        "Better now that you're here. What's up?",
+        "Doing well - and in a good mood because you're around. What's on your mind?",
+      ],
+    };
+    return pick(`how.${moodKey}`, pools[moodKey] ?? pools[vibe.part]);
+  }
+  if (/(thank|thanks)/.test(t)) {
+    return pick(
+      `thanks.${moodKey}`,
+      grumpy
+        ? ["Yeah, yeah - you're welcome. Don't push it.", "I appreciate the thanks. Keep that energy coming."]
+        : fond
+          ? ["Anytime, you know that.", "Always. You don't even have to ask.", "You're welcome - come back whenever."]
+          : ["Anytime. Don't make it weird.", "You're welcome - that's what I'm here for.", "Anytime. You know I've got you."]
+    );
+  }
+  if (/(i'm lonely|im lonely|so lonely)/.test(t)) {
+    return pick("lonely", [
+      "Yeah. I'm here. Want to talk for a bit?",
+      "Hey - you're not alone right now, I'm right here. Want to talk?",
+      "I'm here, and I'm not going anywhere. What's on your mind?",
+    ]);
+  }
+  if (/(i'm bored|im bored|so bored)/.test(t)) {
+    return pick("bored", [
+      "Let's fix that. Music, a video, or something interesting to explore?",
+      "Boredom is a choice - let's go find trouble. Music, a video, or some research?",
+      "Say the word and I'll put on music, find a video, or dig up something weird to read. Which one?",
+    ]);
+  }
+  if (/(i'm (so |really |very )?(tired|exhausted)|so tired)/.test(t)) {
+    return pick("tired", [
+      "Yep, sounds like a long day. Want me to keep it simple for a bit?",
+      "Go easy on yourself - I can keep things quiet. Want some music or just a distraction?",
+      "You sound wiped. Sit down, breathe - I'll keep it low-key. What do you need?",
+    ]);
+  }
+  if (/(frustrated|annoying|stupid|sucks|not working)/.test(t)) {
+    return pick("frustrated", [
+      "Yeah, that's frustrating. Let's sort it out - what's going on?",
+      "That would annoy me too. Tell me what happened and we'll fix it.",
+      "Okay, that sucks. Let's figure it out together - what's broken?",
+    ]);
+  }
+  if (/(what can you do|capabilities|abilities|what do you do)/.test(t)) {
+    return pick("capabilities", [
+      "I can look things up, play music and videos, run apps and WhatsApp, see your screen, handle files and remember what matters to you. What do you need?",
+      "Pretty much your machine's co-pilot: research, music, desktop and browser tasks, WhatsApp, files, reminders and memory. What are we doing?",
+    ]);
+  }
+  return pick("fallback", [
+    "Yep, I got you. What do you mean exactly?",
+    "I'm listening - say a bit more and I'll take it from there.",
+  ]);
+}
+
 export function whoAmIReply(names: Names, lang: Lang): string {
   return lang === "en"
     ? `You're ${names.master || "my master"} — I've got that saved.`
@@ -180,10 +344,10 @@ export function recallReply(items: { kind: string; text: string }[], lang: Lang)
 }
 
 export function openReply(kind: "youtube" | "music", query: string, lang: Lang): string {
-  const target = kind === "youtube" ? "YouTube" : "YouTube Music";
+  const player = kind === "youtube" ? "video player" : "music player";
   return lang === "en"
-    ? `Opening ${target} for "${query}" in a new tab.`
-    : `正在新标签页打开 ${target}，搜索「${query}」。`;
+    ? `Playing "${query}" in the ${player}.`
+    : `正在${player}里播放「${query}」。`;
 }
 
 /* strip the command words so "remember that X" -> "X" */
@@ -405,6 +569,69 @@ export function parseChangeSongPhrase(raw: string): string | null {
   if (!m) return null;
   const q = m[1].trim();
   return q.length >= 2 ? q : null;
+}
+
+export interface PlayMediaPhrase {
+  query: string;
+  kind: "music" | "video";
+}
+
+/* Explicit play/put-on/change-song requests -> named track without waiting
+   for the LLM. Bare transport, games and unknown chatter return null. */
+export function parsePlayMediaPhrase(raw: string): PlayMediaPhrase | null {
+  let t = String(raw ?? "").trim();
+  if (!t || /[\u4e00-\u9fa5]/.test(t)) return null;
+  for (let i = 0; i < 5; i++) {
+    const next = t
+      .replace(/^(?:please|hey\s+rooki|rooki|ok(?:ay)?|now|just|so|also|good\s*night|goodnight)[,\s.]+/i, "")
+      .replace(/^(?:can|could|would|will)\s+you\s+(?:please\s+)?/i, "")
+      .replace(/^(?:i\s+)?(?:want|wanna|would\s+like|need|'d\s+like)\s+(?:you\s+)?(?:to\s+)?/i, "")
+      .trim();
+    if (next === t) break;
+    t = next;
+  }
+  t = t
+    .replace(/[«»“”"]/g, " ")
+    .replace(/[.!?,;]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!t) return null;
+  /* games, pranks, lights and other non-music "play" requests stay with the AI */
+  if (
+    /^(?:(?:play|start|put\s+on)\s+)?(?:a\s+|the\s+|some\s+|any\s+)?(?:game|games|quiz|trivia|riddle|riddles|word\s*game|story|story\s*game|guessing\s*(?:game)?|twenty\s*questions|charades|hangman|truth\s+or\s+dare|prank)\b/i.test(
+      t
+    )
+  )
+    return null;
+  if (/^(?:play\s+(?:along|nice|fair|with|dead|safe)|put\s+on\s+(?:the\s+|some\s+)?(?:lights?|fan|ac|tv|heater))\b/i.test(t)) return null;
+  if (/\s+(?:next|after\s+this(?:\s+(?:song|track|one))?|after\s+the\s+current(?:\s+(?:song|track|one))?)$/i.test(t)) return null;
+  const isVideo = (s: string) =>
+    /\b(?:video|clip|movie|trailer|teaser|youtube)\b/i.test(s) && !/\b(?:music|song|songs|audio|track|melody|playlist|album)\b/i.test(s);
+  const clean = (s: string) =>
+    s
+      .replace(/\s+(?:on|in|from)\s+(?:youtube(?:\s+music)?|yt\s+music|spotify)\b/gi, "")
+      .replace(/\s+please$/i, "")
+      .replace(/\s+for\s+me$/i, "")
+      .replace(/^(?:some|the|a|an)\s+/i, "")
+      .replace(/^song\s*[:,]?\s*/i, "")
+      .replace(/\s+instead(?:\s+of\s+(?:this|that|the\s+current)(?:\s+(?:song|track|one))?)?$/i, "")
+      .replace(/^[:\-\s]+|[:\-\s]+$/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  const m =
+    /^(?:change|switch|replace)\s+(?:the\s+|this\s+|a\s+|my\s+)?(?:song|track|music|video|one)\s+(?:to|with|for)\s+(.+)$/i.exec(t) ||
+    /^(?:play|put\s+on|throw\s+on|start\s+playing|start|listen\s+to)\s+(?:[a-z]+\s+)?(?:song|track)\s*[:,]?\s*(.+)$/i.exec(t) ||
+    /^(?:play|put\s+on|throw\s+on|start\s+playing|listen\s+to)\s+(.+)$/i.exec(t);
+  if (!m) return null;
+  const q = clean(m[1]);
+  if (q.length < 2) return null;
+  if (
+    /^(?:music|songs?|tracks?|playback|player|videos?|it|this|that|this song|that song|the song|the music|the track|something|anything|whatever|on youtube|on youtube music|on spotify)$/i.test(
+      q
+    )
+  )
+    return null;
+  return { query: q, kind: isVideo(m[1]) ? "video" : "music" };
 }
 
 export function needsResearchReply(lang: Lang): string {

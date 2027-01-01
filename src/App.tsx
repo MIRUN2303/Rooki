@@ -49,6 +49,7 @@ import {
   parseRouteRequest,
   parseQueuePhrase,
   parseChangeSongPhrase,
+  parsePlayMediaPhrase,
   bi,
   detectLang,
   langName,
@@ -71,6 +72,7 @@ import {
   saveSessionSummary,
   retrieveContext,
   compactMemory,
+  llmChat,
   llmChatResult,
   LLM_TRACE,
   rememberContent,
@@ -94,8 +96,11 @@ import {
   emotionStyle,
   refAction,
   runTurn,
+  speechClean,
   type TurnTrace,
 } from "./pipeline";
+import { logDebug } from "./debugLog";
+import { characterPrompt, getSituation, noteCharacterTurn, setSituation } from "./persona";
 import DebugPanel from "./DebugPanel";
 import SettingsModal from "./SettingsModal";
 import VocalMeter from "./VocalMeter";
@@ -127,7 +132,9 @@ import DailyBriefing, {
   type SystemStatusItem,
 } from "./DailyBriefing";
 import {
+  buildBootAiPrompt,
   buildBootAnnouncement,
+  ensureBootStates,
   parseBootReport,
   BOOT_VARIANT_COUNT,
   BOOT_VARIANT_KEY,
@@ -258,6 +265,7 @@ export default function App() {
   const [speakOn, setSpeakOn] = useState(true);
   const [bootStage, setBootStage] = useState<"greeting" | "live">("greeting");
   const [bootPopup, setBootPopup] = useState<BootGreetingPopupData | null>(null);
+  const [bootSpeechDone, setBootSpeechDone] = useState(false);
   const bootClosedRef = useRef(false);
   const bootAutoCloseRef = useRef<number | null>(null);
   const bootPollRef = useRef<number | null>(null);
@@ -332,7 +340,10 @@ export default function App() {
 
   useEffect(() => {
     const onMediaState = (e: Event) => {
-      mediaPlayingRef.current = Boolean((e as CustomEvent<{ playing?: boolean }>).detail?.playing);
+      const playing = Boolean((e as CustomEvent<{ playing?: boolean }>).detail?.playing);
+      mediaPlayingRef.current = playing;
+      const cur = getSituation();
+      if (cur.media && cur.media.playing !== playing) setSituation({ ...cur, media: { ...cur.media, playing } });
     };
     window.addEventListener("rooki-media-state", onMediaState);
     return () => window.removeEventListener("rooki-media-state", onMediaState);
@@ -346,6 +357,45 @@ export default function App() {
 
   const langRef = useRef<Lang>("en");
   const replyLangRef = useRef<ReplyLang>("en");
+
+  /* keep ROOKI's character aware of what the app is showing right now */
+  useEffect(() => {
+    const panels: string[] = [];
+    if (researchOpen) panels.push(stackTab === "images" ? "images" : "research");
+    if (schedOpen) panels.push("calendar");
+    if (mapOpen) panels.push("map");
+    if (dataOpen) panels.push(chart ? "chart" : media ? "media player" : "data");
+    if (mediaOpen) panels.push("media player");
+    if (diagramOpen) panels.push("diagram");
+    if (settingsOpen) panels.push("settings");
+    if (showBriefing) panels.push("daily briefing");
+    const activeTab = settingsOpen
+      ? "settings"
+      : researchOpen
+        ? stackTab
+        : schedOpen
+          ? "calendar"
+          : mapOpen
+            ? "map"
+            : mediaOpen
+              ? "media player"
+              : dataOpen
+                ? "data"
+                : undefined;
+    const r = result ?? lastResearchRef.current;
+    setSituation({
+      panels: [...new Set(panels)],
+      activeTab,
+      media: media
+        ? {
+            title: media.track?.title || media.query || "media",
+            playing: mediaPlayingRef.current,
+            kind: media.kind,
+          }
+        : null,
+      research: r ? r.topic[langRef.current] || r.topic.en : undefined,
+    });
+  }, [researchOpen, stackTab, schedOpen, mapOpen, dataOpen, mediaOpen, diagramOpen, settingsOpen, showBriefing, media, result, chart]);
   const phaseRef = useRef<VoiceState>("idle");
   const micOnRef = useRef(false);
   const silentSinceRef = useRef(0);
@@ -376,6 +426,7 @@ export default function App() {
   const [sttErr, setSttErr] = useState(false);
 
   const setPhaseBoth = (s: VoiceState) => {
+    if (phaseRef.current !== s) logDebug("state", `${phaseRef.current} -> ${s}`);
     phaseRef.current = s;
     setPhase(s);
     setState(s);
@@ -400,8 +451,10 @@ export default function App() {
     return () => window.clearInterval(id);
   }, []);
 
-  const pushMsg = (m: Omit<Message, "id">) =>
+  const pushMsg = (m: Omit<Message, "id">) => {
+    logDebug(m.role === "user" ? "input" : "say", m.text);
     setMessages((prev) => [...prev, { ...m, id: ++msgId }]);
+  };
 
   /* feeds the minimized card's conversation history (main keeps recent turns,
      floater renders them scrollable); no-op in a plain browser */
@@ -703,8 +756,7 @@ export default function App() {
         bootReportRef.current && bootReportRef.current.length
           ? bootReportRef.current
           : await probeBootModules();
-      if (cancelled || bootSpokenRef.current) return;
-      bootSpokenRef.current = true;
+      if (cancelled) return;
 
       const lang = langRef.current;
       const lastRaw = localStorage.getItem(BOOT_VARIANT_KEY);
@@ -717,15 +769,38 @@ export default function App() {
         /* storage unavailable */
       }
       const spokenLoc = loc && !loc.approximate && loc.city ? loc : null;
-      const line = buildBootAnnouncement({
+      const greetingInput = {
         now: new Date(),
-        master: "Master",
+        master: settings.masterName || "Master",
         lang,
         modules,
         location: spokenLoc ? { city: spokenLoc.city, region: spokenLoc.region, country: spokenLoc.country } : null,
         weather: w,
         variant,
-      });
+      };
+      let line = buildBootAnnouncement(greetingInput);
+      /* the AI decides the actual welcome and its vibe from time, system
+         states, weather and its character; the builder above is fallback */
+      if (anyProviderConfigured(settings) && lang === "en") {
+        const prompt = buildBootAiPrompt(greetingInput, settings.assistantName || "ROOKI");
+        let ai: string | null = null;
+        try {
+          ai = await llmChat(settings, prompt.system, prompt.user, {
+            purpose: "chat",
+            maxTokens: 240,
+            temperature: 0.9,
+            timeoutMs: 8000,
+          });
+        } catch {
+          ai = null;
+        }
+        if (cancelled) return;
+        const clean = ai ? speechClean(ai).replace(/^["']|["']$/g, "").replace(/\s+/g, " ").trim() : "";
+        if (clean.length >= 12 && clean.length <= 700) line = ensureBootStates(clean, greetingInput);
+        logDebug("boot", clean ? "ai greeting" : "fallback greeting", line.slice(0, 300));
+      }
+      if (cancelled || bootSpokenRef.current) return;
+      bootSpokenRef.current = true;
       const greeting = line.split(/[.!。]/)[0].trim() || line;
       const now = new Date();
       const locale = lang === "zh" ? "zh-CN" : "en-US";
@@ -775,21 +850,26 @@ export default function App() {
       }
       pushMsg({ role: "ai", text: line, accent: STATE_COLORS.completed.accent });
       floatConversation("", line, "completed");
+      let speechSettled = false;
+      const finishBootSpeech = () => {
+        if (speechSettled || bootClosedRef.current) return;
+        speechSettled = true;
+        setBootSpeechDone(true);
+        resetRecord();
+        clearBootPoll();
+        scheduleBootClose(1000);
+      };
       if (speakOn) {
         resetRecord();
         clearBootPoll();
-        const started = speak(line, lang, { rate: 0.97, pitch: 1.03 }, () => {
-          resetRecord();
-          clearBootPoll();
-          scheduleBootClose(1000);
-        });
+        const started = speak(line, lang, { rate: 0.97, pitch: 1.03 }, finishBootSpeech);
         if (!started) {
+          setBootSpeechDone(true);
           scheduleBootClose(2500);
         } else {
-          /* onend can be dropped in Electron: poll the synth state so the
-             popup closes 1 s after speech actually stops, or after ~2.8 s
-             when no voice ever starts */
-          const startedAt = Date.now();
+          /* onend can be dropped in Electron: poll the synth/audio state and
+             settle only after speech actually started AND stopped. Never close
+             on a guessed timer before the greeting has been fully spoken. */
           let everSpoke = false;
           bootPollRef.current = window.setInterval(() => {
             if (bootClosedRef.current) {
@@ -802,27 +882,18 @@ export default function App() {
               everSpoke = true;
               return;
             }
-            if (everSpoke) {
-              clearBootPoll();
-              scheduleBootClose(1000);
-              return;
-            }
-            if (Date.now() - startedAt > 1800) {
-              clearBootPoll();
-              scheduleBootClose(1000);
-            }
+            if (everSpoke) finishBootSpeech();
           }, 200);
-          /* failsafe for a hung engine: word-count speech estimate + tail */
-          const words = line.trim().split(/\s+/).length;
-          scheduleBootClose(Math.max(7000, Math.round((words / 2.2) * 1000) + 4000));
         }
       } else {
+        setBootSpeechDone(true);
         scheduleBootClose(2500);
       }
     };
     void run();
     return () => {
       cancelled = true;
+      clearBootPoll();
     };
     /* eslint-disable-next-line react-hooks/exhaustive-deps */
   }, [booted]);
@@ -1521,6 +1592,7 @@ export default function App() {
       speakOn && line
         ? speak(line, replyLangRef.current, emotionStyle(emotion ?? ""), () => finishSpeaking(seq))
         : false;
+    logDebug("speak", started ? "tts started" : "silent", line.slice(0, 240));
     if (!started) {
       speakTimerRef.current = window.setTimeout(() => {
         speakTimerRef.current = null;
@@ -1763,8 +1835,8 @@ export default function App() {
     /* compact memory map — never send raw memory or history to the LLM */
     const mem = compactMemory(retrieveContext(raw, settings));
     const system =
-      `You are ${names.assistant}, ${names.master}'s close friend. ` +
-      `Answer in ${langName(replyLang)}, briefly, like a real friend — match their mood, joke or tease lightly when it fits, give honest advice. ` +
+      characterPrompt(names.assistant, names.master) +
+      `\nAnswer in ${langName(replyLang)} as a real close friend - you choose the words, mood and length from the situation. ` +
       (mem ? `Context:\n${mem}` : "");
     const res = await llmChatResult(settings, system, raw, {
       purpose: "chat",
@@ -1782,46 +1854,26 @@ export default function App() {
     return { query: q, kind: (kind === "youtube" ? "video" : "music") as "video" | "music" };
   };
 
-  const openMedia = (kind: "youtube" | "music", raw: string, lang: Lang, reply?: string) => {
+  const openMedia = async (kind: "youtube" | "music", raw: string, lang: Lang, reply?: string) => {
     const q = openPayload(raw) || raw;
-    performOpen(kind, q, lang);
-    
-    if (kind === "music") {
-      // Search YouTube Music and play in widget
-      youtubeMusicSearch(q).then((track) => {
-        const videoId = track?.videoId ?? "";
-        const item: MediaItem = {
-          query: q,
-          kind: "music",
-          action: "playing",
-          track,
-          embedUrl: videoId
-            ? `https://www.youtube.com/embed/${videoId}?autoplay=1&origin=${encodeURIComponent(window.location.origin)}`
-            : `https://www.youtube.com/embed?listType=search&list=${encodeURIComponent(q)}&autoplay=1`,
-        };
-        setMedia(item);
-        mediaPlayingRef.current = true;
-        setMediaOpen(true);
-      });
-    } else {
-      // Search YouTube and play in widget
-      youtubeVideoSearch(q).then((track) => {
-        const videoId = track?.videoId ?? "";
-        const item: MediaItem = {
-          query: q,
-          kind: "video",
-          action: "playing",
-          track,
-          embedUrl: videoId
-            ? `https://www.youtube.com/embed/${videoId}?autoplay=1&origin=${encodeURIComponent(window.location.origin)}`
-            : `https://www.youtube.com/embed?listType=search&list=${encodeURIComponent(q)}&autoplay=1`,
-        };
-        setMedia(item);
-        mediaPlayingRef.current = true;
-        setMediaOpen(true);
-      });
+    const track = await (kind === "music" ? youtubeMusicSearch(q) : youtubeVideoSearch(q));
+    if (!track?.videoId) {
+      answer(lang === "en" ? `I couldn't find "${q}" to play - try the exact song name.` : `找不到「${q}」可以播放，换个准确点的名字试试。`);
+      return;
     }
-    answer(reply ?? openReply(kind, q, lang));
+    performOpen(kind, q, lang);
+    const item: MediaItem = {
+      query: q,
+      kind: kind === "music" ? "music" : "video",
+      action: "playing",
+      track,
+      embedUrl: `https://www.youtube.com/embed/${track.videoId}?autoplay=1&enablejsapi=1&origin=${encodeURIComponent(window.location.origin)}`,
+    };
+    setMedia(item);
+    mediaPlayingRef.current = true;
+    setMediaOpen(true);
+    setDataOpen(true);
+    answer(reply ?? openReply(kind, track.title || q, lang));
   };
 
   const openGeneric = (query: string, lang: Lang, reply?: string) => {
@@ -2006,6 +2058,7 @@ export default function App() {
     const outcome = await runTurn(raw, settings, lang, names, deps, replyLang);
     if (seq !== turnSeqRef.current) return; /* cancelled by stop/new turn */
     if ("error" in outcome) {
+      logDebug("error", `turn failed (${Math.round(outcome.decisionMs)}ms)`, outcome.error);
       answer(llmDownMsg(lang, outcome.error), "neutral");
       const tr: TurnTrace = {
         input: raw,
@@ -2036,6 +2089,11 @@ export default function App() {
     }
     const { kind, decision, runs, response, memoryHits, memorySaved, decisionMs, planMs, synthMs, context } = outcome;
     const emo = decision.emotion.state;
+    logDebug(
+      "turn",
+      `${kind} · ${decision.mode}${runs.length ? " · " + runs.map((r) => `${r.tool}:${r.ok ? "ok" : "fail"}`).join(" ") : ""} (${Math.round(performance.now() - t0)}ms)`,
+      `${decision.goal || decision.interpreted_input || ""}${response ? " | " + response.slice(0, 300) : ""}`
+    );
     const lastUsage = LLM_TRACE[LLM_TRACE.length - 1];
     const tokens = lastUsage ? lastUsage.in + lastUsage.out : 0;
 
@@ -2208,12 +2266,21 @@ export default function App() {
         if (!r.ok) return { activeWindow: "", text: "", elements: [] };
         const d = (r.data ?? {}) as {
           activeWindow?: string;
+          text?: string;
           elements?: { name?: string; type?: string; x?: number; y?: number }[];
         };
         const els = Array.isArray(d.elements) ? d.elements : [];
+        const elText = els.map((e) => e.name).filter(Boolean).slice(0, 140).join(" | ");
+        const ocrText = typeof d.text === "string" ? d.text.trim() : "";
+        const seenText = [elText, ocrText].filter(Boolean).join(" | ");
+        logDebug(
+          "screen",
+          `observe active="${String(d.activeWindow ?? "")}" els=${els.length} ocr=${ocrText.length}`,
+          seenText
+        );
         return {
           activeWindow: String(d.activeWindow ?? ""),
-          text: els.map((e) => e.name).filter(Boolean).slice(0, 140).join(" | "),
+          text: seenText,
           elements: els,
         };
       },
@@ -2235,6 +2302,11 @@ export default function App() {
   };
 
   const handleGoalOutcome = (out: GoalOutcome, lang: Lang) => {
+    logDebug(
+      "goal",
+      `outcome ${out.status}${"steps" in out ? ` (${out.steps} steps)` : ""}`,
+      "summary" in out ? out.summary : "reason" in out ? out.reason : out.question
+    );
     if (out.status === "needs-confirm") {
       quickReply(
         lang === "zh"
@@ -2298,9 +2370,10 @@ export default function App() {
       };
     }
 
-    /* common greetings/small talk are answered deterministically so a weaker
-       local model still behaves like the cloud one (and ends any stale game) */
+    /* offline fallback only: with a configured model the AI itself decides
+       every greeting/small-talk reply from the situation and character */
     if (
+      !anyProviderConfigured(settings) &&
       /^(?:hi|hello|hey|yo|good\s+(?:morning|afternoon|evening)|how\s+are\s+you|how(?:'s|\s+is)\s+it\s+going|how(?:'s|\s+is)\s+your\s+day(?:\s+going)?|what(?:'s|\s+is)\s+up|thanks|thank\s+you|你好|嗨|在吗|你好吗|今天怎么样)[\s!.?]*$/i.test(
         t
       )
@@ -2581,13 +2654,18 @@ export default function App() {
       };
     }
 
-    /* change the track by name: replace current playback with the named song */
-    const changeQuery = parseChangeSongPhrase(raw);
-    if (changeQuery) {
+    /* play / change the track by name: replace current playback with the named song */
+    const playReq =
+      parsePlayMediaPhrase(raw) ??
+      (() => {
+        const q = parseChangeSongPhrase(raw);
+        return q ? { query: q, kind: (/\bvideo\b/i.test(raw) ? "video" : "music") as "video" | "music" } : null;
+      })();
+    if (playReq && !/\b(?:and|then|while|after)\b/i.test(raw)) {
       return {
         run: async () => {
-          const name = /\bvideo\b/i.test(raw) ? "video.play" : "music.play";
-          const r = await executeTool(toolByName(name) as ToolDef, { query: changeQuery }, deps());
+          const name = playReq.kind === "video" ? "video.play" : "music.play";
+          const r = await executeTool(toolByName(name) as ToolDef, { query: playReq.query }, deps());
           if (r.ok && r.data) {
             setMedia(r.data as MediaItem);
             mediaPlayingRef.current = true;
@@ -2595,7 +2673,11 @@ export default function App() {
             setMediaOpen(true);
             setDataOpen(true);
           }
-          quickReply(r.ok ? r.summary || `Playing "${changeQuery}".` : r.error || `Couldn't play "${changeQuery}".`);
+          quickReply(
+            r.ok
+              ? r.summary || `Playing "${playReq.query}".`
+              : r.error || `Couldn't play "${playReq.query}".`
+          );
         },
       };
     }
@@ -2821,6 +2903,8 @@ export default function App() {
   const send = (input: string) => {
     /* fix mistyped words against command words + remembered places/names */
     const raw = correctSpelling(input);
+    /* one emotional-arc update per user message (mood, rapport, playfulness) */
+    noteCharacterTurn(raw);
     const replyLang = detectLang(raw);
     const lang: Lang = replyLang === "zh" ? "zh" : "en";
     langRef.current = lang;
@@ -2867,7 +2951,7 @@ export default function App() {
     return (
       <>
         <Background />
-        <BootGreetingPopup data={bootPopup} onClose={closeBootGreeting} />
+        <BootGreetingPopup data={bootPopup} onClose={closeBootGreeting} locked={!bootSpeechDone} />
       </>
     );
   }

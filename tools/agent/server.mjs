@@ -786,15 +786,56 @@ function run(tool, args) {
   });
 }
 
+const DEBUG_LOG = [];
+const DEBUG_MAX = 500;
+function pushDebug(ev) {
+  if (!ev || typeof ev !== "object") return;
+  const item = {
+    ts: Number(ev.ts) || Date.now(),
+    cat: String(ev.cat ?? "log").slice(0, 40),
+    msg: String(ev.msg ?? "").slice(0, 500),
+    ...(ev.detail ? { detail: String(ev.detail).slice(0, 1800) } : {}),
+  };
+  DEBUG_LOG.push(item);
+  if (DEBUG_LOG.length > DEBUG_MAX) DEBUG_LOG.splice(0, DEBUG_LOG.length - DEBUG_MAX);
+}
+
 createServer(async (req, res) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type");
   if (req.method === "OPTIONS") return res.end();
   const url = new URL(req.url, "http://127.0.0.1");
   if (req.method === "GET" && url.pathname === "/ping") {
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify({ ok: true, port: PORT }));
+  }
+  if (req.method === "GET" && url.pathname === "/health") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ ok: true, port: PORT }));
+  }
+  if (req.method === "POST" && url.pathname === "/debug") {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    try {
+      pushDebug(JSON.parse(body));
+    } catch {
+      /* ignore malformed debug event */
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ ok: true }));
+  }
+  if (req.method === "GET" && url.pathname === "/debug") {
+    const limit = Math.max(1, Math.min(DEBUG_MAX, Number(url.searchParams.get("limit")) || 120));
+    const since = Number(url.searchParams.get("since")) || 0;
+    const events = DEBUG_LOG.filter((e) => e.ts > since).slice(-limit);
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ ok: true, count: events.length, events }));
+  }
+  if (req.method === "DELETE" && url.pathname === "/debug") {
+    DEBUG_LOG.length = 0;
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ ok: true }));
   }
   if (req.method === "GET" && url.pathname === "/paint") {
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
@@ -922,6 +963,14 @@ createServer(async (req, res) => {
   const t0 = Date.now();
   const result = await run(tool, args);
   result.ms = Date.now() - t0;
+  pushDebug({
+    ts: Date.now(),
+    cat: "agent",
+    msg: `${tool} ${result.ok ? "ok" : "failed"} (${result.ms}ms)`,
+    detail: result.ok
+      ? `${result.summary ?? ""}${result.verified === true ? " [verified]" : result.verified === false ? " [unverified]" : ""}`
+      : String(result.error ?? "failed"),
+  });
   res.writeHead(200, { "Content-Type": "application/json" });
   res.end(JSON.stringify(result));
 }).listen(PORT, "127.0.0.1", () => {

@@ -1795,6 +1795,80 @@ canvas {
   white-space: nowrap;
 }
 
+.dbg-live-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(124, 92, 255, 0.25);
+  font-size: 9px;
+  letter-spacing: 0.14em;
+  color: var(--cyan);
+  pointer-events: auto;
+}
+
+.dbg-live-toggle {
+  border: 0;
+  background: transparent;
+  color: var(--ink-faint);
+  font-size: 9px;
+  cursor: pointer;
+  padding: 0 2px;
+}
+
+.dbg-live {
+  margin-top: 4px;
+  max-height: 32vh;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  pointer-events: auto;
+}
+
+.dbg-live-empty {
+  color: var(--ink-faint);
+  font-size: 10px;
+}
+
+.dbg-live-row {
+  display: grid;
+  grid-template-columns: 52px 44px 1fr;
+  gap: 5px;
+  font-size: 10px;
+  line-height: 1.35;
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.dbg-live-time {
+  color: var(--ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.dbg-live-cat {
+  color: var(--cyan);
+  text-transform: uppercase;
+  font-size: 8.5px;
+  letter-spacing: 0.06em;
+  padding-top: 1px;
+}
+
+.dbg-live-row.cat-screen .dbg-live-cat { color: #7dffb2; }
+.dbg-live-row.cat-tool .dbg-live-cat,
+.dbg-live-row.cat-agent .dbg-live-cat { color: #ffd479; }
+.dbg-live-row.cat-say .dbg-live-cat,
+.dbg-live-row.cat-reply .dbg-live-cat { color: #ff9ad5; }
+.dbg-live-row.cat-error .dbg-live-cat,
+.dbg-live-row.cat-warn .dbg-live-cat { color: #ff7b7b; }
+
+.dbg-live-msg em {
+  font-style: normal;
+  color: var(--ink-faint);
+}
+
 /* ============================================================
    Mobile / tablet recomposition
    ============================================================ */

@@ -12,7 +12,7 @@ const COMMON_WORDS = [
   "minute", "minutes", "hour", "hours", "second", "seconds", "week", "month", "year",
   "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
   "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december",
-  "remind", "reminder", "calendar", "schedule", "alarm", "timer", "event", "meeting", "appointment",
+  "remind", "reminder", "calendar", "schedule", "alarm", "timer", "time", "date", "event", "meeting", "appointment",
   "directions", "direction", "navigate", "navigation", "route", "distance", "nearest", "nearby",
   "location", "locate", "where", "address", "search", "find", "research", "remember", "forget",
   "play", "pause", "resume", "stop", "skip", "next", "previous", "volume", "louder", "quieter",

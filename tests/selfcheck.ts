@@ -545,6 +545,10 @@ assert(gl.riskyAction({ tool: "files.delete", args: { path: "x" } }) !== null, "
 assert(gl.riskyAction({ tool: "keyboard.type", args: { text: "place order" } }) !== null, "typed purchase gated");
 assert(gl.observationContains({ activeWindow: "Shop", text: "Order confirmed #123", elements: [] }, "order confirmed"), "done evidence found");
 assert(!gl.observationContains({ activeWindow: "Shop", text: "Cart", elements: [] }, "order confirmed"), "absent evidence rejected");
+assert(gl.observationContains({ activeWindow: "WhatsApp", text: "x Sithappuuuu....... click here for contact info", elements: [] }, "Sithappuuu"), "OCR header text matches fuzzy contact");
+assert(gl.observationContains({ activeWindow: "Shop", text: "Order confirmed #123", elements: [] }, "the order is confirmed"), "filler-tolerant evidence matches");
+assert(!gl.observationContains({ activeWindow: "Shop", text: "Cart empty", elements: [] }, "the order is confirmed"), "absent evidence rejected with tolerance");
+assert(gl.formatObservation({ activeWindow: "WhatsApp", text: "Amma\nYesterday", elements: [] }).includes("Amma"), "formatObservation shows OCR text");
 
 const fallback = gl.fallbackStrokes("a house");
 assert(fallback.length >= 8, "house fallback strokes");
@@ -1021,10 +1025,8 @@ assert(eng.detectIntent("what's my name?") === "whoami", "what's my name routes 
 assert(eng.detectIntent("do you remember my friend's company") === "recall", "do you remember X routes to recall");
 assert(eng.detectIntent("remember my friend's company is Zoho") === "remember", "remember statement still saves");
 assert(eng.detectIntent("remember that I like jazz") === "remember", "explicit remember still saves");
-assert(
-  eng.chatReply("How is your day going?", "en", { assistant: "rooki", master: "mirun" }).includes("Doing well"),
-  "day small talk has a deterministic reply"
-);
+const dayReply = eng.chatReply("How is your day going?", "en", { assistant: "rooki", master: "mirun" });
+assert(dayReply.length > 8 && /[?.!]$/.test(dayReply), `day small talk has a natural reply (${dayReply})`);
 
 /* ---- map directions helpers: geocode fallback normalization + origin choice ---- */
 const loc = await import("../src/location");
@@ -1128,6 +1130,82 @@ const c3 = eng.parseChangeSongPhrase("换一首 yellow");
 assert(c3 === "yellow", `Chinese change song extracts track (${c3})`);
 assert(eng.parseChangeSongPhrase("next") === null && eng.parseChangeSongPhrase("next song by arijit") === null, "bare transport is not a change-song command");
 
+/* ---- explicit play/change-song requests run deterministically (no "Ready?" stall) ---- */
+const pm1 = eng.parsePlayMediaPhrase("Play Radi Moor Song «Tamil Melody».");
+assert(pm1?.query === "Radi Moor Song Tamil Melody" && pm1.kind === "music", `play phrase extracts quoted track (${JSON.stringify(pm1)})`);
+const pm2 = eng.parsePlayMediaPhrase("Please play some Tamil melody songs for sleep");
+assert(pm2?.query === "Tamil melody songs for sleep" && pm2.kind === "music", `play phrase strips filler (${JSON.stringify(pm2)})`);
+const pm3 = eng.parsePlayMediaPhrase("Now change the song to Pradeep Kumar Melody song");
+assert(pm3?.query === "Pradeep Kumar Melody song" && pm3.kind === "music", `change-song phrase strips leading now (${JSON.stringify(pm3)})`);
+const pm4 = eng.parsePlayMediaPhrase("play the song Good Night");
+assert(pm4?.query === "Good Night" && pm4.kind === "music", `play the song X extracts title (${JSON.stringify(pm4)})`);
+assert(eng.parsePlayMediaPhrase("play yellow instead")?.query === "yellow", "play X instead extracts track");
+assert(eng.parsePlayMediaPhrase("play a tutorial video about cats")?.kind === "video", "video phrase routes to video.play");
+assert(eng.parsePlayMediaPhrase("play music") === null, "bare play music stays with the AI");
+assert(eng.parsePlayMediaPhrase("play a song") === null, "bare play a song stays with the AI");
+assert(eng.parsePlayMediaPhrase("play trivia") === null && eng.parsePlayMediaPhrase("play a game with me") === null, "games never route to music");
+assert(eng.parsePlayMediaPhrase("play yellow next") === null, "queue phrases stay with queue parser");
+const toneSleep = pl.readTone("Good night, Roki. I am feeling asleep.");
+assert(toneSleep.label === "tender-sleepy" && toneSleep.temperature === "warm" && toneSleep.energy === "low", "sleepy goodnight reads warm/low");
+const toneAngry = pl.readTone("I am so frustrated and angry right now");
+assert(toneAngry.label === "heated" && toneAngry.temperature === "hot", "anger reads hot/high");
+assert(pl.readTone("what time is it")?.label === "neutral", "plain command reads neutral");
+
+/* ---- ROOKI character: time vibe, arc, situation, backtalk, boot AI states ---- */
+const ps = await import("../src/persona");
+ps.resetCharacterForTests();
+assert(ps.timeVibe(new Date(2027, 0, 1, 3, 0)).part === "late-night", "3 AM reads late-night");
+assert(
+  ps.timeVibe(new Date(2027, 0, 1, 9, 0)).part === "morning" &&
+    ps.timeVibe(new Date(2027, 0, 1, 14, 0)).part === "afternoon" &&
+    ps.timeVibe(new Date(2027, 0, 1, 19, 0)).part === "evening" &&
+    ps.timeVibe(new Date(2027, 0, 1, 23, 0)).part === "night",
+  "time vibe covers the whole clock"
+);
+const softTurn = ps.noteCharacterTurn("I feel really sad and lonely tonight", new Date(2027, 0, 1, 23, 0));
+assert(
+  softTurn.softness > 0.4 && /soft/i.test(ps.characterArc(softTurn, new Date(2027, 0, 1, 23, 0))),
+  "heavy moment makes arc soft"
+);
+ps.resetCharacterForTests();
+const roughTurn = ps.noteCharacterTurn("shut up, you're useless", new Date(2027, 0, 1, 18, 0));
+assert(
+  roughTurn.annoyance > 0.25 && /annoyed/i.test(ps.characterArc(roughTurn, new Date(2027, 0, 1, 18, 0))),
+  "insult raises annoyance and arc sharpens"
+);
+const warmTurn = ps.noteCharacterTurn("thank you, you're the best", new Date(2027, 0, 1, 18, 5));
+assert(warmTurn.annoyance < roughTurn.annoyance, "warmth cools annoyance down");
+const backTalk = pl.readTone("shut up you stupid thing");
+assert(backTalk.label === "backtalk" && pl.toneToEmotion(backTalk.label) === "angry", "rudeness reads backtalk -> angry");
+assert(pl.toneToEmotion("tender-sleepy") === "tired" && pl.toneToEmotion("tense") === "stressed", "tones map onto TTS emotion states");
+ps.setSituation({
+  panels: ["media player", "research"],
+  activeTab: "research",
+  media: { title: "Test Song", playing: true, kind: "music" },
+  research: "climate",
+});
+const sit = ps.situationLine();
+assert(
+  sit.includes("media player") && sit.includes('playing "Test Song"') && sit.includes("climate"),
+  "situation line carries panels, media and research"
+);
+const cp = ps.characterPrompt("ROOKI", "Master", new Date(2027, 0, 1, 23, 0));
+assert(
+  cp.includes("Time right now") && cp.includes("emotional state & arc") && cp.includes("media player"),
+  "character prompt carries time, arc and app situation"
+);
+assert(
+  cp.includes("THIS moment (conversation)") && cp.includes("2-4 natural sentences") && cp.includes("Commands/tool actions 1 short line"),
+  "conversation section carries its own length/tone rules"
+);
+const greetingCp = ps.characterPrompt("ROOKI", "Master", new Date(2027, 0, 1, 23, 0), "greeting");
+assert(
+  greetingCp.includes("THIS moment (greeting)") && greetingCp.includes("waking-up boot greeting") && greetingCp.includes("Live system states are factual"),
+  "greeting section carries its own length/tone rules"
+);
+ps.setSituation({ panels: [] });
+ps.resetCharacterForTests();
+
 /* ---- AI-adjustable layout: per-panel size variants + arrangement ---- */
 assert(ui.normalizeUiSize("wide") === "wide" && ui.normalizeUiSize("maximized") === "full" && ui.normalizeUiSize("slim") === "compact", "size aliases normalize");
 const sizedCmd = ui.parseUiCommand({ action: "show", target: "calendar", size: "wide" });
@@ -1206,10 +1284,111 @@ assert(!/all three|three systems are up|online and ready/i.test(degradedBrief), 
 const v0 = bg.buildBootAnnouncement({ now: new Date(2027, 0, 1, 9, 0), modules: bootModules, variant: 0 });
 const v1 = bg.buildBootAnnouncement({ now: new Date(2027, 0, 1, 9, 0), modules: bootModules, variant: 1 });
 const v2 = bg.buildBootAnnouncement({ now: new Date(2027, 0, 1, 9, 0), modules: bootModules, variant: 2 });
-assert(new Set([v0, v1, v2]).size === 3, "greeting varies between launches");
+const v3 = bg.buildBootAnnouncement({ now: new Date(2027, 0, 1, 9, 0), modules: bootModules, variant: 3 });
+assert(new Set([v0, v1, v2, v3]).size === 4 && bg.BOOT_VARIANT_COUNT === 4, "greeting varies between launches");
 assert(bg.spokenModuleName("STT — TINYASR") === "STT TinyASR", "module labels spoken naturally");
 assert(bg.parseBootReport('[{"label":"Interface","state":"ok"}]')?.[0].label === "Interface", "boot report query parses");
 assert(bg.parseBootReport("not json") === null, "junk boot report ignored");
+const bootPrompt = bg.buildBootAiPrompt(
+  {
+    now: new Date(2027, 0, 1, 1, 1),
+    master: "Master",
+    modules: [
+      { label: "Interface", state: "ok" },
+      { label: "STT — TinyASR", state: "degraded" },
+      { label: "Voice Out", state: "ok" },
+    ],
+    location: { city: "Tiruppur", region: "Tamil Nadu" },
+    weather: { temp: 22, condition: "Smoky haze", rain: 10 },
+  },
+  "ROOKI"
+);
+assert(
+  bootPrompt.user.includes("STT TinyASR is degraded") && bootPrompt.user.includes("Interface") && bootPrompt.user.includes("1:01 AM"),
+  "boot AI prompt includes live module states and time"
+);
+assert(
+  /Tiruppur, Tamil Nadu/.test(bootPrompt.user) && /22 degrees/.test(bootPrompt.user) && /Smoky haze/.test(bootPrompt.user),
+  "boot AI prompt includes location and weather"
+);
+assert(
+  /You decide the vibe/i.test(bootPrompt.system) && /never say all are fine/i.test(bootPrompt.system),
+  "boot AI prompt lets AI decide the vibe and forbids false all-good claims"
+);
+assert(
+  /late night/i.test(bootPrompt.user) && /THIS moment \(greeting\)/i.test(bootPrompt.system),
+  "boot AI prompt carries the time-of-day character with greeting section rules"
+);
+const aiNoStates = bg.ensureBootStates(
+  "Hey Master. It's 1 AM and you're awake again - what happened to you? Oh god.",
+  { now: new Date(2027, 0, 1, 1, 1), modules: bootModules, variant: 0 }
+);
+assert(
+  aiNoStates.includes("Hey Master.") &&
+    /Interface/.test(aiNoStates) &&
+    /TinyASR/.test(aiNoStates) &&
+    /Voice Out/i.test(aiNoStates) &&
+    /three/i.test(aiNoStates) &&
+    /(up and running|online)/i.test(aiNoStates),
+  "AI greeting gets live module states appended when it skipped them"
+);
+const aiWithStates = "Evening. Interface, STT TinyASR and Voice Out are all online, so we're good to go.";
+assert(
+  bg.ensureBootStates(aiWithStates, { now: new Date(2027, 0, 1, 19, 0), modules: bootModules, variant: 0 }) ===
+    aiWithStates,
+  "AI greeting that already names all module states is not padded"
+);
+const longAi = "Hey Master. It's 1 AM. Go to sleep. You're impossible. I'm still awake. What do you need?";
+const cappedGreeting = bg.ensureBootStates(longAi, {
+  now: new Date(2027, 0, 1, 1, 0),
+  modules: bootModules,
+  variant: 0,
+});
+assert(
+  cappedGreeting.split(/(?<=[.!?])\s+/).filter(Boolean).length <= 4 &&
+    /Interface/.test(cappedGreeting) &&
+    /TinyASR/.test(cappedGreeting),
+  "boot greeting stays within 4 sentences and still carries module states"
+);
+const longGoodAi = "One. Two. Three. Four. Five. Interface, STT TinyASR and Voice Out are all online.";
+assert(
+  bg.ensureBootStates(longGoodAi, { now: new Date(2027, 0, 1, 9, 0), modules: bootModules, variant: 0 })
+    .split(/(?<=[.!?])\s+/)
+    .filter(Boolean).length === 4,
+  "boot greeting with states is capped at 4 sentences"
+);
+const aiSilentBad = bg.ensureBootStates(
+  "Morning! Interface, STT TinyASR and Voice Out are awake and ready to go.",
+  {
+    now: new Date(2027, 0, 1, 9, 0),
+    modules: [
+      { label: "Interface", state: "ok" },
+      { label: "STT — TinyASR", state: "degraded" },
+      { label: "Voice Out", state: "ok" },
+    ],
+    variant: 0,
+  }
+);
+assert(
+  /warming up/i.test(aiSilentBad) && !/ready to go/i.test(aiSilentBad.split(/\.\s/)[1] ?? ""),
+  "AI greeting that omits a degraded state gets the real status appended"
+);
+const aiFalseAllGood = bg.ensureBootStates(
+  "Morning! Interface, STT TinyASR and Voice Out are all online - all systems ready.",
+  {
+    now: new Date(2027, 0, 1, 9, 0),
+    modules: [
+      { label: "Interface", state: "ok" },
+      { label: "STT — TinyASR", state: "degraded" },
+      { label: "Voice Out", state: "ok" },
+    ],
+    variant: 0,
+  }
+);
+assert(
+  /warming up/i.test(aiFalseAllGood) && /degraded|still warming/i.test(aiFalseAllGood),
+  "AI greeting claiming all-good over a degraded module gets corrected with real states"
+);
 
 /* ---- location service: fresh fix, accuracy, reverse geocode, fallbacks ---- */
 loc.resetLocationServiceForTests();
@@ -1426,6 +1605,7 @@ try {
 /* ---- typo correction uses command words + memory vocabulary ---- */
 const typo = await import("../src/typo");
 assert(typo.correctSpelling("what is the wether tommorow") === "what is the weather tomorrow", "common command typos corrected");
+assert(typo.correctSpelling("what time is it") === "what time is it", "time is not rewritten as timer");
 assert(typo.correctSpelling("weather in new york") === "weather in new york", "known words untouched");
 mem.upsertMemory("fact", "Favorite place: Marina Beach (13.0500, 80.2824)", { category: "location", key: "favorite_marina_beach" });
 assert(typo.memoryVocabulary().includes("marina") && typo.memoryVocabulary().includes("beach"), "remembered places feed the vocabulary");
@@ -1682,5 +1862,14 @@ const loopGuardOut = await gl.runGoal(
 );
 assert(loopGuardOut.status === "failed" && loopGuardActs === 4, "goal loop stops on repeated identical calls after one warning");
 assert(loopGuardOut.question?.includes("repeating"), "goal loop explains the loop guard stop");
+
+/* ---- live debug log: events stored, formatted, clearable ---- */
+const dbg = await import("../src/debugLog");
+dbg.clearDebugEvents();
+dbg.logDebug("test", "hello world", { a: 1 });
+assert(dbg.getDebugEvents().length === 1 && dbg.getDebugEvents()[0].cat === "test", "debug log stores events");
+assert(dbg.debugEventsText().includes("[test] hello world"), "debug log text formats event");
+dbg.clearDebugEvents();
+assert(dbg.getDebugEvents().length === 0, "debug log clears");
 
 console.log("selfcheck OK");

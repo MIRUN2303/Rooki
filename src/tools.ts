@@ -6,6 +6,7 @@
 
 import { callAgent } from "./agent";
 import { defaultBrowserFor } from "./apps";
+import { logDebug } from "./debugLog";
 import {
   createTask, listTasks, getTask, updateTask, cancelTask, completeTask,
   snoozeTask, describeTrigger, travelPlaceName, taskPlace, enrichTravelTask,
@@ -281,9 +282,11 @@ async function ytSearchQueue(q: string, host: "ytm" | "yt", noShorts = false): P
       }
     }
     /* hydrate real titles via the official oEmbed endpoint (stable schema),
-       falling back to the query when oEmbed fails */
+       falling back to the query when oEmbed fails; cap the queue so one search
+       stays fast (12 oEmbed lookups in parallel instead of 40+) */
+    const top = ids.slice(0, 12);
     const out = await Promise.all(
-      ids.map(async (videoId) => {
+      top.map(async (videoId) => {
         let title = q;
         try {
           const or = await fetch(`/yt/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`)}&format=json`);
@@ -305,66 +308,29 @@ async function ytSearchQueue(q: string, host: "ytm" | "yt", noShorts = false): P
 
 /* search YouTube Music for audio (songs, podcasts, playlists) */
 export async function youtubeMusicSearch(q: string): Promise<MediaTrack | null> {
-  try {
-    // Use the vite proxy at /ytm (proxies to music.youtube.com)
-    const searchUrl = `/ytm/search?q=${encodeURIComponent(q)}`;
-    const r = await fetch(searchUrl, {
-      headers: {
-        "Accept-Language": "en-US,en;q=0.9",
-      },
-    });
-    if (!r.ok) return null;
-    const html = await r.text();
-    // Extract first video ID from search results
-    const match = html.match(/"videoId":"([a-zA-Z0-9_-]{11})"/);
-    if (!match) return null;
-    const videoId = match[1];
-    // Get video title
-    const titleMatch = html.match(/{"title":{"runs":\[{"text":"([^"]+)"/);
-    const title = titleMatch ? titleMatch[1].replace(/\\u0026/g, "&") : q;
-    const artistMatch = html.match(/{"text":"([^"]+)","navigationEndpoint":\{"clickTrackingParams":"[^"]+","commandMetadata":\{"webCommandMetadata":\{"url":\/channel/);
-    const artist = artistMatch ? artistMatch[1] : "";
-    return {
-      title,
-      artist,
-      artwork: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
-      videoId,
-      thumbnail: `https://i.ytimg.com/vi/${videoId}/mqdefault.jpg`,
-    };
-  } catch {
-    return null;
-  }
+  const first = (await ytSearchQueue(q, "yt", true))[0];
+  if (!first) return null;
+  return {
+    title: first.title,
+    artist: "",
+    artwork: `https://i.ytimg.com/vi/${first.videoId}/hqdefault.jpg`,
+    videoId: first.videoId,
+    thumbnail: `https://i.ytimg.com/vi/${first.videoId}/mqdefault.jpg`,
+  };
 }
 
 /* search YouTube for video content */
 export async function youtubeVideoSearch(q: string): Promise<MediaTrack | null> {
-  try {
-    // Use the vite proxy at /yt (proxies to www.youtube.com)
-    const searchUrl = `/yt/results?search_query=${encodeURIComponent(q)}`;
-    const r = await fetch(searchUrl, {
-      headers: {
-        "Accept-Language": "en-US,en;q=0.9",
-      },
-    });
-    if (!r.ok) return null;
-    const html = await r.text();
-    const match = html.match(/"videoId":"([a-zA-Z0-9_-]{11})"/);
-    if (!match) return null;
-    const videoId = match[1];
-    const titleMatch = html.match(/{"title":{"runs":\[{"text":"([^"]+)"/);
-    const title = titleMatch ? titleMatch[1].replace(/\\u0026/g, "&") : q;
-    const artistMatch = html.match(/{"text":"([^"]+)","navigationEndpoint":\{"clickTrackingParams":"[^"]+","commandMetadata":\{"webCommandMetadata":\{"url":\/channel/);
-    const artist = artistMatch ? artistMatch[1] : "";
-    return {
-      title,
-      artist,
-      artwork: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
-      videoId,
-      thumbnail: `https://i.ytimg.com/vi/${videoId}/mqdefault.jpg`,
-    };
-  } catch {
-    return null;
-  }
+  let first = (await ytSearchQueue(q, "yt", false))[0];
+  if (!first) first = (await ytSearchQueue(q + " video", "yt", false))[0];
+  if (!first) return null;
+  return {
+    title: first.title,
+    artist: "",
+    artwork: `https://i.ytimg.com/vi/${first.videoId}/hqdefault.jpg`,
+    videoId: first.videoId,
+    thumbnail: `https://i.ytimg.com/vi/${first.videoId}/mqdefault.jpg`,
+  };
 }
 
 /* ---- pure chart series helpers (selfchecked in tests/selfcheck.ts) ---- */
@@ -574,12 +540,15 @@ const TOOLS: ToolDef[] = [
           if (!r.ok) return { activeWindow: "", text: "", elements: [] };
           const d = (r.data ?? {}) as {
             activeWindow?: string;
+            text?: string;
             elements?: { name?: string; type?: string; x?: number; y?: number }[];
           };
           const els = Array.isArray(d.elements) ? d.elements : [];
+          const elText = els.map((e) => e.name).filter(Boolean).slice(0, 140).join(" | ");
+          const ocrText = typeof d.text === "string" ? d.text.trim() : "";
           return {
             activeWindow: String(d.activeWindow ?? ""),
-            text: els.map((e) => e.name).filter(Boolean).slice(0, 140).join(" | "),
+            text: [elText, ocrText].filter(Boolean).join(" | "),
             elements: els,
           };
         },
@@ -1379,6 +1348,7 @@ const TOOLS: ToolDef[] = [
       const first = queue[0];
       return {
         ok: true,
+        summary: `Playing "${first.title}".`,
         data: {
           query: q,
           kind: "music",
@@ -1469,6 +1439,7 @@ const TOOLS: ToolDef[] = [
       const first = queue[0];
       return {
         ok: true,
+        summary: `Playing video "${first.title}".`,
         data: {
           query: q,
           kind: "video",
@@ -2342,6 +2313,11 @@ export async function executeTool(
       res.summary = s400(JSON.stringify(res.data));
     }
   }
+  logDebug(
+    "tool",
+    `${t.name} ${res.ok ? "ok" : res.unsupported ? "unsupported" : "fail"}${res.verified === true ? " verified" : res.verified === false ? " unverified" : ""} (${res.ms ?? 0}ms)`,
+    `args=${JSON.stringify(args ?? {}).slice(0, 220)} | ${res.ok ? res.summary ?? "" : res.error ?? "failed"}`
+  );
   return res;
 }
 

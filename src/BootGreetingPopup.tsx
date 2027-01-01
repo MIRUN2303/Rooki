@@ -43,9 +43,11 @@ function Cross() {
 export default function BootGreetingPopup({
   data,
   onClose,
+  locked = false,
 }: {
   data: BootGreetingPopupData | null;
   onClose: () => void;
+  locked?: boolean;
 }) {
   const zh = data?.lang === "zh";
   const body = data
@@ -60,20 +62,21 @@ export default function BootGreetingPopup({
     : [];
 
   useEffect(() => {
+    if (locked) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" || e.key === "Enter" || e.key === " ") onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, locked]);
 
   return (
     <div
-      className="boot-pop"
+      className={`boot-pop${locked ? " locked" : ""}`}
       role="dialog"
       aria-modal="true"
       aria-label={zh ? "ROOKI 欢迎" : "ROOKI welcome"}
-      onClick={onClose}
+      onClick={locked ? undefined : onClose}
     >
       <div className="boot-pop-grid" aria-hidden />
       <div className="boot-pop-scan" aria-hidden />
@@ -94,9 +97,10 @@ export default function BootGreetingPopup({
           <button
             className="boot-pop-x"
             type="button"
+            disabled={locked}
             aria-label={zh ? "跳过并开始聆听" : "Skip and start listening"}
             title={zh ? "跳过" : "Skip"}
-            onClick={onClose}
+            onClick={locked ? undefined : onClose}
           >
             <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden>
               <path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
@@ -210,7 +214,15 @@ export default function BootGreetingPopup({
           <span className="boot-pop-bars" aria-hidden>
             <i /><i /><i /><i /><i />
           </span>
-          <span>{zh ? "点击任意位置立即开始聆听" : "Tap anywhere to skip and start listening"}</span>
+          <span>
+            {locked
+              ? zh
+                ? "ROOKI 正在讲话…"
+                : "ROOKI is speaking — please wait…"
+              : zh
+                ? "点击任意位置立即开始聆听"
+                : "Tap anywhere to start listening"}
+          </span>
         </div>
       </div>
     </div>

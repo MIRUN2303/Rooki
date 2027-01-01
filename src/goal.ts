@@ -478,6 +478,38 @@ function norm(s: string): string {
     .trim();
 }
 
+const EVIDENCE_FILLER = new Set([
+  "the", "a", "an", "to", "on", "in", "of", "and", "or", "is", "are", "was", "were",
+  "it", "this", "that", "with", "for", "at", "by", "from", "as", "be", "been", "has",
+  "have", "had", "will", "would", "can", "could", "should", "do", "does", "did", "i",
+  "you", "we", "they", "my", "your", "our", "their", "me", "him", "her", "them", "its",
+  "there", "here", "now", "then", "just", "ok", "okay", "yes", "no", "not", "so", "but",
+  "if", "into", "about", "up", "out",
+]);
+
+function withinOneEdit(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  let j = 0;
+  let diff = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) {
+      i++;
+      j++;
+      continue;
+    }
+    if (++diff > 1) return false;
+    if (a.length > b.length) i++;
+    else if (b.length > a.length) j++;
+    else {
+      i++;
+      j++;
+    }
+  }
+  return diff + (a.length - i) + (b.length - j) <= 1;
+}
+
 export function observationContains(obs: GoalObservation, evidence: string): boolean {
   const needle = norm(evidence);
   if (needle.length < 2) return false;
@@ -485,7 +517,19 @@ export function observationContains(obs: GoalObservation, evidence: string): boo
     [obs.activeWindow, obs.text, ...obs.elements.map((e) => String(e.name ?? ""))].join(" ")
   );
   if (!hay) return false;
-  return hay.includes(needle);
+  if (hay.includes(needle)) return true;
+  const ntok = needle.split(" ").filter((t) => t.length >= 3 && !EVIDENCE_FILLER.has(t));
+  if (!ntok.length) return false;
+  const htok = hay.split(" ").filter(Boolean);
+  const hset = new Set(htok);
+  const hit = (t: string) =>
+    hset.has(t) ||
+    (t.length >= 4 && htok.some((h) => h.length >= 3 && (h.includes(t) || t.includes(h)))) ||
+    (t.length >= 5 && htok.some((h) => h.length >= 4 && withinOneEdit(t, h)));
+  let found = 0;
+  for (const t of ntok) if (hit(t)) found++;
+  if (ntok.length === 1) return found === 1 && ntok[0].length >= 4;
+  return found >= Math.max(2, Math.ceil(ntok.length * 0.7));
 }
 
 /* tools whose success is proven by their own result, not by a changed screen */
@@ -514,8 +558,8 @@ export function formatObservation(obs: GoalObservation): string {
   }
   return [
     `Active window: ${obs.activeWindow || "unknown"}`,
-    `Visible text/controls: ${els.join(" ; ") || obs.text.slice(0, 600) || "none"}`,
-    obs.text && els.length ? `Screen text: ${obs.text.slice(0, 700)}` : "",
+    `Visible text/controls: ${els.join(" ; ") || obs.text.slice(0, 1200) || "none"}`,
+    obs.text && els.length ? `Screen text: ${obs.text.slice(0, 1000)}` : "",
   ]
     .filter(Boolean)
     .join("\n");
@@ -943,7 +987,7 @@ How to work:
 2. Progress/waiting: if the screen shows something in progress ("generating", "creating", "loading", "downloading", a percentage or spinner), NEVER ask the user whether to wait. Call wait {seconds:8} and read the screen again next step. Do not wait more than 3 times in a row without trying the next visible action. Ask the user ONLY for a genuine choice that only they can make (which product/account/option or a missing detail), never about waiting or anything visible on screen.
 3. Downloading from a website/app: click the visible Download/Save button (if buttons only show on hover, move the cursor onto the image first, then click Download). A click is NOT proof of download: call files.recent {path:"~/Downloads", days:1} and confirm a NEW file with a fresh timestamp now exists. Only return done for a download part once that file is confirmed, and put its exact full path in the summary.
 4. Finding a file: use files.recent {path:"~/Downloads", days:1} or files.list {path:"~/Downloads"} - never browse folders with clicks or keys. A successful files.* result is real evidence even though the screen does not change.
-5. Sharing on WhatsApp: call whatsapp.send with the exact file path from files.recent/files.list. Never share a guessed, old or unconfirmed file. Use the contact name the user said; fix only obvious speech-to-text variants of an already-known contact (Umma/Ammar/Ammon/Amar -> Amma when Amma is the contact). Never click through WhatsApp manually.
+5. Sharing on WhatsApp: call whatsapp.send with the exact file path from files.recent/files.list. Never share a guessed, old or unconfirmed file. Use the contact name the user said; fix only obvious speech-to-text variants of an already-known contact (Umma/Ammar/Ammon/Amar -> Amma when Amma is the contact). whatsapp.send searches, opens and verifies the chat itself via window OCR - never click through WhatsApp manually; if it fails it lists the visible chats, so report that instead of claiming success.
 6. Websites/apps: to open a site use browser.navigate with a full https:// url (or ctrl+l, type url, enter); default browser is chrome, and for music playback (songs, playlists, music services) pass browser:"brave"; to open an app use app.open with the real app name (fix misheard names like OpenCHAT GPT -> ChatGPT); to prompt a chat app type the prompt with keyboard.type and press enter. If the screen read shows nothing or no active window, app.open / app.focus / browser.navigate still work.
 7. Never repeat an action that failed or made no visible change - choose a different action or approach.
 8. Done: return done ONLY when the result is visible on screen or proven by a tool result; copy evidence exactly from visible text or the latest tool result. For files include the exact filename/path in the summary. For shopping, leave payment/order buttons to the user confirmation gate.
