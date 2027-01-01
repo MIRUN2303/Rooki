@@ -21,6 +21,22 @@ function moduleStateLabel(state: string, zh: boolean): string {
   return state;
 }
 
+function Tick() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden>
+      <path d="M5 12.5l4.5 4.5L19 7.5" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function Cross() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden>
+      <path d="M6.5 6.5l11 11M17.5 6.5l-11 11" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 export default function BootGreetingPopup({
   data,
   onClose,
@@ -35,6 +51,11 @@ export default function BootGreetingPopup({
         .replace(/^[.!。,\s]+/, "")
         .trim()
     : "";
+  const allOk = !!data && data.modules.length > 0 && data.modules.every((m) => m.state === "ok");
+  const badNames = data
+    ? data.modules.filter((m) => m.state !== "ok").map((m) => m.label)
+    : [];
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" || e.key === "Enter" || e.key === " ") onClose();
@@ -51,13 +72,21 @@ export default function BootGreetingPopup({
       aria-label={zh ? "ROOKI 欢迎" : "ROOKI welcome"}
       onClick={onClose}
     >
-      <div className="boot-pop-aura a1" />
-      <div className="boot-pop-aura a2" />
+      <div className="boot-pop-grid" aria-hidden />
+      <div className="boot-pop-scan" aria-hidden />
+      <div className="boot-pop-aura a1" aria-hidden />
+      <div className="boot-pop-aura a2" aria-hidden />
       <div className="boot-pop-card">
+        <span className="boot-pop-corner tl" aria-hidden />
+        <span className="boot-pop-corner tr" aria-hidden />
+        <span className="boot-pop-corner bl" aria-hidden />
+        <span className="boot-pop-corner br" aria-hidden />
+
         <div className="boot-pop-head">
           <div className="boot-pop-brand">
             <i className="boot-pop-pulse" />
             <span>ROOKI</span>
+            <em>{zh ? "启动界面" : "BOOT INTERFACE"}</em>
           </div>
           <button
             className="boot-pop-x"
@@ -75,45 +104,94 @@ export default function BootGreetingPopup({
         {!data ? (
           <div className="boot-pop-wait">
             <div className="boot-pop-orb" />
-            <span>{zh ? "正在唤醒…" : "Waking up…"}</span>
+            <span>{zh ? "正在唤醒…" : "Initializing interface…"}</span>
           </div>
         ) : (
           <>
-            <h1 className="boot-pop-greet">{data.greeting}</h1>
-            {body && <p className="boot-pop-line">{body}</p>}
-
-            <ul className="boot-pop-mods">
-              {data.modules.map((m, i) => (
-                <li key={`${m.label}-${i}`} data-state={m.state}>
-                  <i />
-                  <span>{m.label}</span>
-                  <em>{moduleStateLabel(m.state, zh)}</em>
-                </li>
-              ))}
-            </ul>
-
-            <div className="boot-pop-facts">
+            <div className="boot-pop-hero">
+              <div className="boot-pop-kicker">
+                <span>{zh ? "欢迎回来" : "WELCOME BACK"}</span>
+                <i aria-hidden />
+                <span>{zh ? "系统已连接" : "SYSTEMS LINKED"}</span>
+              </div>
+              <h1 className="boot-pop-greet">{data.greeting}</h1>
+              {body && <p className="boot-pop-line">{body}</p>}
               {data.location && (
-                <div className="boot-pop-fact">
-                  <span className="boot-pop-fact-label">{zh ? "位置" : "Location"}</span>
-                  <span className="boot-pop-fact-value">{data.location}</span>
+                <div className="boot-pop-loc">
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden>
+                    <path d="M8 14.2s4.4-4.2 4.4-7.6A4.4 4.4 0 0 0 3.6 6.6c0 3.4 4.4 7.6 4.4 7.6z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+                    <circle cx="8" cy="6.4" r="1.5" stroke="currentColor" strokeWidth="1.3" />
+                  </svg>
+                  <span>{data.location}</span>
                 </div>
               )}
-              {data.weather && (
-                <div className="boot-pop-fact">
-                  <span className="boot-pop-fact-label">{zh ? "天气" : "Weather"}</span>
-                  <span className="boot-pop-fact-value">
-                    {Math.round(data.weather.temp)}°C{data.weather.condition ? ` · ${data.weather.condition}` : ""}
-                    <em>
-                      {zh ? "高" : "H"} {Math.round(data.weather.high)}° / {zh ? "低" : "L"} {Math.round(data.weather.low)}°
-                      {data.weather.rain >= 40 ? ` · ${Math.round(data.weather.rain)}%` : ""}
-                    </em>
-                  </span>
+            </div>
+
+            <div className="boot-pop-tiles">
+              <div className={`boot-pop-tile weather${data.weather ? "" : " empty"}`}>
+                <div className="boot-pop-tile-top">
+                  <span className="boot-pop-tile-label">{zh ? "天气" : "Weather"}</span>
+                  <span className="boot-pop-tile-idx">01</span>
                 </div>
-              )}
-              <div className="boot-pop-fact">
-                <span className="boot-pop-fact-label">{zh ? "时间" : "Local time"}</span>
-                <span className="boot-pop-fact-value">{data.time}</span>
+                {data.weather ? (
+                  <>
+                    <div className="boot-pop-tile-main">{Math.round(data.weather.temp)}°C</div>
+                    <div className="boot-pop-tile-cond">{data.weather.condition || "—"}</div>
+                    <div className="boot-pop-tile-foot">
+                      <span>{zh ? "最高" : "HIGH"} {Math.round(data.weather.high)}°</span>
+                      <span>{zh ? "最低" : "LOW"} {Math.round(data.weather.low)}°</span>
+                      {data.weather.rain >= 40 && <span className="hot">{zh ? "降雨" : "RAIN"} {Math.round(data.weather.rain)}%</span>}
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="boot-pop-tile-main">—</div>
+                    <div className="boot-pop-tile-cond">{zh ? "暂不可用" : "Unavailable"}</div>
+                  </>
+                )}
+              </div>
+
+              <div className="boot-pop-tile time">
+                <div className="boot-pop-tile-top">
+                  <span className="boot-pop-tile-label">{zh ? "当地时间" : "Local time"}</span>
+                  <span className="boot-pop-tile-idx">02</span>
+                </div>
+                <div className="boot-pop-tile-main">{data.time.replace(/\s?[AP]M$/i, "")}</div>
+                <div className="boot-pop-tile-cond">{/PM/i.test(data.time) ? "PM" : "AM"}</div>
+                <div className="boot-pop-tile-foot">
+                  <span>{data.time}</span>
+                </div>
+              </div>
+            </div>
+
+            <div className={`boot-pop-status${allOk ? " ok" : " bad"}`}>
+              <div className="boot-pop-status-badge">{allOk ? <Tick /> : <Cross />}</div>
+              <div className="boot-pop-status-body">
+                <div className="boot-pop-status-title">
+                  {allOk
+                    ? zh
+                      ? "所有系统正常"
+                      : "All systems operational"
+                    : zh
+                      ? "部分系统需要注意"
+                      : "Some systems need attention"}
+                </div>
+                <div className="boot-pop-status-sub">
+                  {allOk
+                    ? zh
+                      ? `${data.modules.length} 个模块在线`
+                      : `${data.modules.length} ${data.modules.length === 1 ? "module" : "modules"} online and ready`
+                    : badNames.join(" · ")}
+                </div>
+                <ul className="boot-pop-mods">
+                  {data.modules.map((m, i) => (
+                    <li key={`${m.label}-${i}`} data-state={m.state}>
+                      <i className="boot-pop-mod-ico">{m.state === "ok" ? <Tick /> : <Cross />}</i>
+                      <span>{m.label}</span>
+                      <em>{moduleStateLabel(m.state, zh)}</em>
+                    </li>
+                  ))}
+                </ul>
               </div>
             </div>
           </>
