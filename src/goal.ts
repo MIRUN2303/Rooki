@@ -975,7 +975,7 @@ Tools:
 - files.recent {path, days?} (recently modified files newest first; use path "~/Downloads" to see downloaded files)
 - files.list {path} (list a folder; use path "~/Downloads")
 - files.search {query, path?} (find files by name)
-- whatsapp.send {contact, message?, file?} (send a WhatsApp message / share a file or image; pass the exact file path from files.recent/files.list; file "downloaded" only resolves the newest recent file in Downloads; omit message and file to open the chat)
+- whatsapp.send {contact, message?, file?} (send a WhatsApp message / share a file or image; write any message/caption yourself live from the request in natural character voice, never a canned default, unless the user dictated exact words; pass the exact file path from files.recent/files.list; file "downloaded" only resolves the newest recent file in Downloads; omit message and file to open the chat)
 - cursor.click {name} (visible control text) or {x,y}
 - cursor.move {x,y}
 - cursor.scroll {direction:"up"|"down", amount:1-10}
