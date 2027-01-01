@@ -4,6 +4,8 @@ import "leaflet/dist/leaflet.css";
 import {
   getSavedLocation,
   getDeviceLocation,
+  getApproxLocation,
+  pickRouteOrigin,
   setLocation,
   reverseGeocode,
   searchLocation,
@@ -109,7 +111,6 @@ export default function MapPanel({ onClose, seed }: MapPanelProps) {
   const permDrag = useDraggable<HTMLDivElement>(".map-panel");
   const routeDrag = useDraggable<HTMLDivElement>(".map-panel");
   const suggestDrag = useDraggable<HTMLDivElement>(".map-panel");
-  const locationDrag = useDraggable<HTMLDivElement>(".map-panel");
 
   const clearMarkers = useCallback(() => {
     markersRef.current.forEach((m) => m.remove());
@@ -516,24 +517,42 @@ export default function MapPanel({ onClose, seed }: MapPanelProps) {
     []
   );
 
-  /* pending destination + granted permission -> route from the live point */
+  /* pending destination -> route when an origin is already known; otherwise
+     ask for live location (granted) or show the start-point card */
   useEffect(() => {
     if (!pendingDest) return;
-    if (perm === "granted" && !liveLoc) {
-      void requestLiveLocation();
-      return;
-    }
-    if (perm === "granted" && liveLoc) {
+    if (liveLoc) {
       const p = pendingDest;
       setPendingDest(null);
       void startRoute({ latitude: liveLoc.latitude, longitude: liveLoc.longitude }, p.destination, p.mode);
+      return;
     }
-  }, [pendingDest, perm, liveLoc, requestLiveLocation, startRoute]);
+    const saved = getSavedLocation();
+    const known = pickRouteOrigin({ saved, map: origin });
+    if (known) {
+      const p = pendingDest;
+      setPendingDest(null);
+      void startRoute(known, p.destination, p.mode);
+      return;
+    }
+    if (perm === "granted") void requestLiveLocation();
+  }, [pendingDest, perm, liveLoc, origin, requestLiveLocation, startRoute]);
 
   const allowLiveRoute = async () => {
     const p = pendingDest;
     if (!p) return;
-    const loc = await requestLiveLocation();
+    let loc = await requestLiveLocation();
+    if (!loc) {
+      /* OS/browser geolocation often fails on desktop; use coarse network
+         position so Directions still produces a real route */
+      const approx = await getApproxLocation();
+      if (approx) {
+        loc = { latitude: approx.latitude, longitude: approx.longitude };
+        setLiveLoc(loc);
+        showLiveOnMap(loc);
+        setPermError(null);
+      }
+    }
     if (loc) {
       setPendingDest(null);
       void startRoute({ latitude: loc.latitude, longitude: loc.longitude }, p.destination, p.mode);
@@ -543,11 +562,7 @@ export default function MapPanel({ onClose, seed }: MapPanelProps) {
   const useSavedForRoute = () => {
     const p = pendingDest;
     if (!p) return;
-    const saved = getSavedLocation();
-    const org =
-      saved && saved.latitude && saved.longitude
-        ? { latitude: saved.latitude, longitude: saved.longitude }
-        : origin;
+    const org = pickRouteOrigin({ saved: getSavedLocation(), map: origin });
     if (!org) {
       setPermError("No saved starting point — allow live location or search a place on the map first.");
       return;
@@ -752,8 +767,11 @@ export default function MapPanel({ onClose, seed }: MapPanelProps) {
   const handleDirections = () => {
     if (!selected) return;
     const destination = { latitude: selected.latitude, longitude: selected.longitude, name: selected.name };
-    if (perm === "granted" && liveLoc) {
-      void startRoute({ latitude: liveLoc.latitude, longitude: liveLoc.longitude }, destination, "driving");
+    const start = pickRouteOrigin({ live: liveLoc, saved: getSavedLocation(), map: origin });
+    if (start) {
+      setPendingDest(null);
+      setPermError(null);
+      void startRoute(start, destination, "driving");
       return;
     }
     setPendingDest({ destination, mode: "driving" });
@@ -898,16 +916,10 @@ export default function MapPanel({ onClose, seed }: MapPanelProps) {
             )}
           </div>
 
-          {selected && (
-            <div
-              ref={locationDrag.ref}
-              style={locationDrag.style}
-              onPointerDown={locationDrag.onPointerDown}
-              onPointerMove={locationDrag.onPointerMove}
-              onPointerUp={locationDrag.onPointerUp}
-              onPointerCancel={locationDrag.onPointerCancel}
-              className={`map-location-card drag-popup${locationDrag.dragging ? " is-dragging" : ""}`}
-            >
+        </div>
+
+        {selected && (
+          <div className="map-location-card">
             <div className="location-card-header">
               <div className="location-info">
                 <span className="location-name">{selected.name.split(",")[0]}</span>
@@ -957,8 +969,7 @@ export default function MapPanel({ onClose, seed }: MapPanelProps) {
               </button>
             </div>
           </div>
-          )}
-        </div>
+        )}
       </div>
 
       {tab === "images" && (

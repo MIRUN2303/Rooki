@@ -78,13 +78,13 @@ export function detectIntent(raw: string): Intent {
     return "compare";
   if (
     detectIdentityUpdate(raw) ||
-    /(?:^|\b)(?:remember\s+(?!me\b|us\b)|note that|save (?:it|this|that)?\s*(?:to|in|into)?\s*(?:your\s+|the\s+)?memory|store (?:it|this|that)\s+in\s+(?:your\s+)?memory|keep (?:this|it) in mind)|记住|记下|记得这个|存到记忆|保存到记忆/.test(t)
+    /^(?:hey\s+\w+[,\s]+)?(?:please\s+)?(?:remember(?!\s+(?:me|us)\b)|note that|save (?:it|this|that)?\s*(?:to|in|into)?\s*(?:your\s+|the\s+)?memory|store (?:it|this|that)\s+in\s+(?:your\s+)?memory|keep (?:this|it) in mind)|^(?:请)?(?:记住|记下|记得这个|存到记忆|保存到记忆)/i.test(t)
   )
     return "remember";
-  if (/(what do you remember|do you remember|what did i tell you|what's my name|recall|remembered|你记得|记住了什么|你记住了)/.test(t))
-    return "recall";
-  if (/(who am i|who is your master|who is my|my name|我是谁|你的主人|我叫)/.test(t))
+  if (/(what(?:'s| is) my name|who am i|who is your master|who is my|do you (?:remember|know) my name|do you remember me|你知道我的名字|我是谁|你的主人|我叫什么)/.test(t))
     return "whoami";
+  if (/(what do you remember|do you remember|can you remember|what did i tell you|recall|remembered|你记得|记住了什么|你记住了)/.test(t))
+    return "recall";
   if (/(where is|where's|where are|locate|find .* on (the )?map|show .* on (the )?map|directions? to|navigate to|take me to|在哪|位置|定位|导航|地图)/.test(t))
     return "map";
   if (/(youtube|yt video|youtube video|video of|watch .* on youtube|看视频|视频)/.test(t))

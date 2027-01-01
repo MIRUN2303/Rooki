@@ -6770,9 +6770,6 @@ button { -webkit-tap-highlight-color: transparent; }
   pointer-events: none;
   max-height: calc(100% - 20px);
 }
-.map-stage:has(.map-location-card) .map-overlays {
-  max-height: calc(100% - 180px);
-}
 .map-overlays > * {
   pointer-events: auto;
   max-width: 100%;
@@ -6911,24 +6908,18 @@ button { -webkit-tap-highlight-color: transparent; }
   50% { opacity: 0.5; }
 }
 
-/* Location Card */
+/* Location Card — docked below the map, never over it */
 .map-location-card {
-  position: absolute;
-  bottom: 10px;
-  left: 10px;
-  right: 10px;
-  max-width: 340px;
-  margin: 0 auto;
-  z-index: 22;
+  flex-shrink: 0;
+  margin: 10px 12px 12px;
   background: linear-gradient(160deg, rgba(15, 15, 25, 0.98), rgba(8, 10, 16, 0.95));
   border: 1px solid rgba(167, 139, 250, 0.25);
   border-radius: 14px;
   box-shadow:
-    0 20px 40px -15px rgba(0, 0, 0, 0.6),
+    0 12px 26px -16px rgba(0, 0, 0, 0.6),
     0 0 0 1px rgba(167, 139, 250, 0.1) inset;
   overflow: hidden;
   animation: location-card-enter 0.3s var(--ease-spring);
-  z-index: 100;
 }
 
 @keyframes location-card-enter {

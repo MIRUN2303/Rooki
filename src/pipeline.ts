@@ -45,7 +45,7 @@ import {
   type ToolResult,
 } from "./tools";
 import { listTasks, describeTrigger } from "./scheduler";
-import { getActiveInteraction, formatInteraction } from "./interaction";
+import { getActiveInteraction, formatInteraction, parseGameStart } from "./interaction";
 import { formatObservation, goalStateContext, type GoalObservation } from "./goal";
 
 /* ---------------- working memory (session-only, AI-visible) ---------------- */
@@ -1583,6 +1583,12 @@ async function executePlan(
     ixRun && ixRun.data && typeof (ixRun.data as { reply?: unknown }).reply === "string"
       ? (ixRun.data as { reply: string }).reply.trim()
       : "";
+  const memRun = runs.length === 1 && runs[0].tool === "memory.recall" && runs[0].ok ? runs[0] : null;
+  const memReply =
+    memRun &&
+    Array.isArray((memRun.data as { items?: unknown } | undefined)?.items)
+      ? ((memRun.data as { items: { kind: string; text: string }[] }).items || []).map((i) => i.text).join(" · ")
+      : "";
   let synthMs = 0;
   /* exact clock/date answers are spoken verbatim so the model can never drift from system time */
   const timeRun = runs.length === 1 && runs[0].tool === "system.time" && runs[0].ok ? runs[0] : null;
@@ -1638,6 +1644,7 @@ async function executePlan(
   let spoken: string | null =
     askText ||
     ixReply ||
+    (memReply ? (lang === "zh" ? `从记忆中：${memReply}` : `From memory: ${memReply}`) : "") ||
     schedText ||
     sysText ||
     uiText ||
@@ -1680,6 +1687,29 @@ export async function runTurn(
   const cx = resolveContext(msg);
   if (cx.shouldReset) resetWorkingContext();
   const deterministicMemory = applyDeterministicMemory(msg, deps);
+
+  /* explicit game/quiz request: replace any stale activity directly instead of
+     letting the model answer conversationally or continue the old game */
+  const gameStart = parseGameStart(msg);
+  if (gameStart) {
+    const plan = [{ tool: "interaction.manage", args: { action: "start", type: gameStart.type, theme: gameStart.theme } }];
+    const { runs, response, synthMs } = await executePlan(plan, deps, settings, names, lang, text);
+    const decision = { mode: "action" as Mode, goal: `start ${gameStart.type}`, capability: null, parameters: {}, plan, response: "", needs_clarification: false, confidence: 1, emotion: { state: "neutral", intensity: 0.6 }, should_remember: false };
+    if (settings.memoryOn) rememberExchange(settings, text, response);
+    return {
+      kind: "tools",
+      decision,
+      runs,
+      response,
+      memoryHits: retrieveContext(text, settings).items.length,
+      memorySaved: deterministicMemory,
+      decisionMs: 0,
+      planMs: runs.reduce((a, r) => a + (r.ms ?? 0), 0),
+      synthMs,
+      totalMs: Math.round(performance.now() - t0),
+      context: cx,
+    };
+  }
 
   /* Understanding was a second full LLM call on every turn whose only use was
      the debug panel; skipping it keeps replies quick. */

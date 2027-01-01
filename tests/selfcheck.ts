@@ -114,6 +114,14 @@ const it2 = ix.startInteraction("trivia", "space", "ask quiz questions");
 assert(ix.getActiveInteraction()?.asked?.length === 0 && ix.getActiveInteraction()?.history?.length === 0, "interaction starts with empty transcript");
 assert(ix.getActiveInteraction()?.id === it2.id, "fresh interaction after close");
 ix.stopInteraction();
+/* explicit game/quiz requests replace stale activities deterministically */
+assert(ix.parseGameStart("play a quiz game")?.type === "trivia", "play a quiz game parses to trivia");
+assert(ix.parseGameStart("ask me random questions")?.type === "trivia", "random questions parses to trivia");
+assert(ix.parseGameStart("ask me trivia about space")?.theme === "space", "game theme extracted");
+assert(ix.parseGameStart("let's play a guessing game")?.type === "guessing_game", "guessing game parses");
+assert(ix.parseGameStart("switch to riddles")?.type === "riddle", "switch to riddle parses");
+assert(ix.parseGameStart("what is my name?") === null, "plain question is not a game start");
+assert(ix.parseGameStart("stop the quiz") === null, "stop request is not a game start");
 
 /* ---- chart series normalization: labels/values stay paired, zeros are data ---- */
 const cs = tl.normalizeChartSeries({
@@ -292,6 +300,31 @@ assert(memCtx.perm.length >= 2, "permanent identity in retrieved context");
 assert(mem.compactMemory(memCtx).includes("nickname"), "compact memory includes nickname identity");
 const trRecall = await tl.executeTool(tl.toolByName("memory.recall")!, { query: "user name" }, {} as never);
 assert(trRecall.ok && JSON.stringify(trRecall.data).includes("The user's name is"), "memory.recall includes permanent identity");
+assert(
+  mem.memoryRecall("do you remember my name").some((m) => m.text === `The user's name is ${baseSettings.masterName}.`),
+  "name question recalls permanent identity without relying on a model"
+);
+assert(
+  !mem.memoryRecall("do you remember my friend's company").some((m) => /user's name is/i.test(m.text)),
+  "unrelated recall does not drag in the user's name"
+);
+mem.storeSmartMemory("My friend works at Zoho.", { explicit: true });
+assert(
+  mem.memoryRecall("do you remember my friend's company").some((m) => /Zoho/.test(m.text)),
+  "shared fact recalled by topic"
+);
+/* memory is shared across providers: switching model never changes the store */
+mem.saveSettings({
+  ...baseSettings,
+  activeProvider: "groq",
+  providers: { ...baseSettings.providers, groq: { key: "test-key", model: "test-model" } },
+});
+assert(
+  mem.loadPermanent().some((p) => p.text === `The user's name is ${baseSettings.masterName}.`),
+  "identity survives provider switch"
+);
+assert(mem.memoryRecall("do you remember my friend's company").some((m) => /Zoho/.test(m.text)), "facts survive provider switch");
+mem.saveSettings(baseSettings);
 
 /* ---- model analysis must never be spoken as the reply ---- */
 assert(pl.isMetaResponse("User asked 'Can you hear me?' which could mean checking audio capability"), "thinking leak rejected");
@@ -727,6 +760,32 @@ assert(eng.parseRoutePhrase("take me from here to the Eiffel Tower") === "Eiffel
 assert(eng.parseRoutePhrase("direct me from here to Chennai") === "Chennai", "direct-me route parses");
 assert(eng.parseRoutePhrase("where is Chennai") === null, "plain locate is not a route command");
 assert(eng.parseLocatePhrase("Call mom") === null, "plain chat is not a locate command");
+assert(eng.detectIntent("do you remember my name") === "whoami", "remember my name routes to identity answer");
+assert(eng.detectIntent("what's my name?") === "whoami", "what's my name routes to identity answer");
+assert(eng.detectIntent("do you remember my friend's company") === "recall", "do you remember X routes to recall");
+assert(eng.detectIntent("remember my friend's company is Zoho") === "remember", "remember statement still saves");
+assert(eng.detectIntent("remember that I like jazz") === "remember", "explicit remember still saves");
+
+/* ---- map directions helpers: geocode fallback normalization + origin choice ---- */
+const loc = await import("../src/location");
+const photon = loc.photonToResult({
+  properties: { name: "Eiffel Tower", city: "Paris", state: "Ile-de-France", country: "France", street: "" },
+  geometry: { coordinates: [2.2945, 48.8584] },
+});
+assert(
+  photon.name.includes("Eiffel Tower") && photon.city === "Paris" && photon.latitude === 48.8584 && photon.longitude === 2.2945,
+  "photon geocode result normalizes to place shape"
+);
+assert(loc.pickRouteOrigin({ live: null, saved: null, map: null }) === null, "no origin when nothing is known");
+assert(
+  loc.pickRouteOrigin({ live: { latitude: 1, longitude: 2 }, saved: { latitude: 3, longitude: 4 }, map: null })?.latitude === 1,
+  "live origin wins"
+);
+assert(
+  loc.pickRouteOrigin({ live: null, saved: { latitude: 3, longitude: 4 }, map: { latitude: 5, longitude: 6 } })?.latitude === 3,
+  "saved origin preferred over map origin"
+);
+assert(loc.pickRouteOrigin({ map: { latitude: 5, longitude: 6 } })?.longitude === 6, "map origin is the last fallback");
 
 /* ---- map routing profiles and distance math ---- */
 assert(li.routeProfiles("walking")[0] === "foot" && li.routeProfiles("cycling")[0] === "bike", "route profiles map travel modes");

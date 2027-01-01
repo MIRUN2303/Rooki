@@ -1945,6 +1945,23 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
       };
     }
 
+    /* identity + recall are answered from the shared memory store, never from
+       whichever model happens to be active */
+    const nameAsk =
+      /\b(?:who am i|what(?:'s| is) my name|do you (?:remember|know) my name|do you remember me|(?:do )?you (?:remember|know) my name)\b|我(?:叫|是)什么|我是谁|我的名字(?:是什么)?|你(?:还)?记得我叫/i;
+    if (
+      nameAsk.test(t) &&
+      !/(?:my name is|my name's|call me|叫我|我的名字(?:是|叫))/i.test(t)
+    ) {
+      return { run: async () => quickReply(whoAmIReply(names, lang)) };
+    }
+    const recallAsk =
+      /^(?:hey\s+\w+[,\s]+)?(?:do you (?:remember|know|recall)|can you remember|what do you (?:remember|know) about|what did i (?:tell|say to) you|recall)\b/i;
+    if (recallAsk.test(raw.trim())) {
+      const items = memoryRecall(raw).map((m) => ({ kind: m.kind, text: m.text }));
+      if (items.length) return { run: async () => quickReply(recallReply(items, lang)) };
+    }
+
     /* pending goal safety gate: explicit yes/no before purchase or delete */
     if (goalRef.current?.pending) {
       const session = goalRef.current;

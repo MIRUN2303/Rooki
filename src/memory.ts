@@ -315,12 +315,19 @@ export function clearMemories() {
    active records beat inactive, newest first */
 export function memoryRecall(query: string, limit = 5): MemoryItem[] {
   const words = query.toLowerCase().split(/\W+/).filter((w) => w.length > 2);
+  const identityAsk =
+    /\b(?:my name|your name|user(?:'s)? name|assistant(?:'s)? name|who am i|remember me|about me|know me|identity)\b|我(?:的)?名字|我叫|我是谁|你记得我/i.test(query) ||
+    /^[\s"'?]*(?:the\s+)?(?:user(?:'s)?\s+|assistant(?:'s)?\s+)?name[\s"'?.!]*$/i.test(query);
   const matches = (text: string, meta?: Record<string, string>) =>
     words.length === 0 ||
     words.some((w) => text.toLowerCase().includes(w)) ||
     words.some((w) => `${meta?.category ?? ""} ${meta?.key ?? ""}`.toLowerCase().includes(w));
+  /* permanent identity is always available for identity questions; for other
+     queries match its words (but "name" alone is too generic and pulls in the
+     name records for unrelated questions like "my friend's company name") */
+  const permWords = identityAsk ? words : words.filter((w) => w !== "name");
   const perm: MemoryItem[] = loadPermanent()
-    .filter((p) => matches(p.text))
+    .filter((p) => identityAsk || permWords.some((w) => p.text.toLowerCase().includes(w)))
     .map((p, i) => ({
       id: -(i + 1),
       kind: p.kind,
@@ -337,6 +344,7 @@ export function memoryRecall(query: string, limit = 5): MemoryItem[] {
     });
   return [...perm, ...rest].slice(0, limit);
 }
+
 
 /* last selected video/music entry (newest first) */
 export function lastContent(kind?: "video" | "music"): MemoryItem | undefined {

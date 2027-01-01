@@ -10,7 +10,7 @@
  * - Clean shutdown
  */
 
-const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, screen } = require("electron");
+const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, screen, session } = require("electron");
 const { spawn } = require("child_process");
 const path = require("path");
 const fs = require("fs");
@@ -81,6 +81,15 @@ if (app.isReady()) {
 // Let the renderer play audio (boot voice, speech) without a user gesture.
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 app.whenReady().then(() => {
+  /* map directions need geolocation; allow it for app windows (the map also
+     falls back to saved/coarse position when the OS has no fix) */
+  try {
+    const ses = session.defaultSession;
+    ses.setPermissionCheckHandler(() => true);
+    ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(true));
+  } catch {
+    /* permission wiring is best-effort */
+  }
   if (IS_DEV) {
     // boot vite first so the very first load lands on the BootScreen
     startService("vite", "node", [VITE_JS, "--host", "0.0.0.0", "--port", "5173"]).catch(() => {});

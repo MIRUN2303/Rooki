@@ -4,6 +4,7 @@
    as location.ts). OSRM demo server used for routing; replaceable via ROUTE_BASE. */
 
 import { webSearch } from "./research";
+import { photonSearch, photonReverse } from "./location";
 
 export interface ResolvedPlace {
   name: string;
@@ -166,18 +167,37 @@ export function scorePlaceCandidates(
 
 async function nominatimCandidates(query: string): Promise<GeoCandidate[]> {
   const url = `${NOMINATIM_BASE}/search?format=json&q=${encodeURIComponent(query)}&limit=8&addressdetails=1`;
-  const r = await fetch(url, { headers: { Accept: "application/json", "Accept-Language": "en" }, signal: AbortSignal.timeout(8000) });
-  if (!r.ok) return [];
-  const data = await r.json();
-  return data.map((d: any) => ({
-    name: d.display_name,
-    city: d.address?.city || d.address?.town || d.address?.village || "",
-    region: d.address?.state || d.address?.region || "",
-    country: d.address?.country || "",
-    latitude: parseFloat(d.lat),
-    longitude: parseFloat(d.lon),
-    address: d.display_name,
-    category: d.type || d.class || "",
+  try {
+    const r = await fetch(url, { headers: { Accept: "application/json", "Accept-Language": "en" }, signal: AbortSignal.timeout(8000) });
+    if (r.ok) {
+      const data = await r.json();
+      if (Array.isArray(data) && data.length) {
+        return data.map((d: any) => ({
+          name: d.display_name,
+          city: d.address?.city || d.address?.town || d.address?.village || "",
+          region: d.address?.state || d.address?.region || "",
+          country: d.address?.country || "",
+          latitude: parseFloat(d.lat),
+          longitude: parseFloat(d.lon),
+          address: d.display_name,
+          category: d.type || d.class || "",
+        }));
+      }
+    }
+  } catch {
+    /* fall through to Photon */
+  }
+  /* packaged build has no Vite /nominatim proxy; Photon needs no key and CORS */
+  const photon = await photonSearch(query, 8);
+  return photon.map((p) => ({
+    name: p.name,
+    city: p.city,
+    region: p.region,
+    country: p.country,
+    latitude: p.latitude,
+    longitude: p.longitude,
+    address: p.name,
+    category: "",
   }));
 }
 
@@ -250,23 +270,48 @@ export async function reverse(lat: number, lon: number): Promise<ResolvedPlace |
   const cached = cacheGet(ck, "place");
   if (cached) return cached;
   const url = `${NOMINATIM_BASE}/reverse?format=json&lat=${lat}&lon=${lon}&addressdetails=1`;
-  const r = await fetch(url, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(6000) });
-  if (!r.ok) return null;
-  const d = await r.json();
+  let d: any = null;
+  try {
+    const r = await fetch(url, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(6000) });
+    if (r.ok) d = await r.json();
+  } catch {
+    /* fall through */
+  }
+  if (d?.display_name) {
+    const place: ResolvedPlace = {
+      name: d.display_name.split(",")[0],
+      canonicalName: d.display_name,
+      address: d.display_name,
+      locality: "",
+      city: d.address?.city || d.address?.town || "",
+      district: "",
+      state: d.address?.state || "",
+      country: d.address?.country || "",
+      latitude: lat,
+      longitude: lon,
+      category: d.type || "",
+      confidence: 1,
+      sources: ["nominatim-reverse"],
+    };
+    cacheSet(ck, { place });
+    return place;
+  }
+  const rev = await photonReverse(lat, lon);
+  if (!rev) return null;
   const place: ResolvedPlace = {
-    name: d.display_name.split(",")[0],
-    canonicalName: d.display_name,
-    address: d.display_name,
+    name: rev.name.split(",")[0],
+    canonicalName: rev.name,
+    address: rev.name,
     locality: "",
-    city: d.address?.city || d.address?.town || "",
+    city: rev.city,
     district: "",
-    state: d.address?.state || "",
-    country: d.address?.country || "",
+    state: rev.region,
+    country: rev.country,
     latitude: lat,
     longitude: lon,
-    category: d.type || "",
+    category: "",
     confidence: 1,
-    sources: ["nominatim-reverse"],
+    sources: ["photon-reverse"],
   };
   cacheSet(ck, { place });
   return place;
@@ -308,7 +353,14 @@ export async function route(
       if (!rt) continue;
       const coords: [number, number][] = (rt.geometry?.coordinates || []).map(([lon, lat]: [number, number]) => [lat, lon]);
       const steps: string[] = (rt.legs?.[0]?.steps || [])
-        .map((s: any) => s.maneuver?.instruction || s.name || "")
+        .map((s: any) => {
+          const m = s.maneuver ?? {};
+          const verb = [m.modifier, m.type].filter(Boolean).join(" ").trim();
+          return [verb && (m.type === "depart" ? "Head out" : m.type === "arrive" ? "Arrive" : verb), s.name]
+            .filter(Boolean)
+            .join(" ")
+            .trim();
+        })
         .filter(Boolean);
       const lons = coords.map((c) => c[1]);
       const lats = coords.map((c) => c[0]);

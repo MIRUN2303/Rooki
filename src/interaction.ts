@@ -41,6 +41,8 @@ export interface ActiveInteraction {
 }
 
 const KEY = "rooki.interaction.v1";
+/* a game left untouched for hours is stale — never let it hijack a new request */
+const INTERACTION_TTL_MS = 2 * 60 * 60 * 1000;
 
 let cached: ActiveInteraction | null | undefined; // undefined = not loaded
 
@@ -48,11 +50,42 @@ export function getActiveInteraction(): ActiveInteraction | null {
   if (cached !== undefined) return cached;
   try {
     const raw = localStorage.getItem(KEY);
-    cached = raw ? (JSON.parse(raw) as ActiveInteraction) : null;
+    const parsed = raw ? (JSON.parse(raw) as ActiveInteraction) : null;
+    const last = parsed?.lastAt ?? parsed?.startedAt ?? 0;
+    if (parsed && Date.now() - last > INTERACTION_TTL_MS) {
+      localStorage.removeItem(KEY);
+      cached = null;
+    } else {
+      cached = parsed;
+    }
   } catch {
     cached = null;
   }
   return cached;
+}
+
+/* explicit "start/switch to <game>" requests — deterministic so a stale active
+   activity can never swallow a request for a fresh quiz/game */
+export function parseGameStart(text: string): { type: InteractionType; theme: string } | null {
+  const t = text.trim().toLowerCase();
+  if (!t) return null;
+  if (/\b(?:stop|end|quit|finish|cancel|exit)\b|停止|结束|不玩/.test(t)) return null;
+  const cue =
+    /\b(?:play|start|begin|do|run|ask me|give me|quiz me|let'?s|can we|i want(?: to)?|switch to|change to|another|new)\b|开始|来一个|玩|换个|我要/.test(
+      t
+    );
+  if (!cue) return null;
+  let type: InteractionType | null = null;
+  if (/\b(?:quiz(?:zes)?|trivia|random questions?|general knowledge questions?)\b/.test(t)) type = "trivia";
+  else if (/\b(?:guessing game|guess(?:ing)? game)\b/.test(t)) type = "guessing_game";
+  else if (/\b(?:20 questions|twenty questions)\b/.test(t)) type = "twenty_questions";
+  else if (/\b(?:riddle|riddles)\b/.test(t)) type = "riddle";
+  else if (/\b(?:word game|word games|spelling game)\b/.test(t)) type = "word_game";
+  else if (/\b(?:story game|story games|tell me a story game)\b/.test(t)) type = "story_game";
+  else if (/\b(?:ask me|give me)\s+(?:some\s+)?questions?\b/.test(t)) type = "trivia";
+  if (!type) return null;
+  const theme = t.match(/\b(?:about|on)\s+(.+?)[?.!]*$/)?.[1]?.trim() ?? "";
+  return { type, theme };
 }
 
 function saveInteraction(it: ActiveInteraction | null): void {
@@ -143,7 +176,15 @@ function isRepeated(reply: string, asked: string[]): boolean {
   return asked.some((a) => {
     const na = normText(a);
     const qa = questionPart(a);
-    return na === n || (q && qa && qa === q);
+    if (na === n || (q && qa && qa === q)) return true;
+    if (q && qa && qa.length > 12 && (n.includes(qa) || na.includes(q))) return true;
+    const aWhy = q ? q.split(" ").filter((w) => w.length > 3) : [];
+    const bWhy = qa ? qa.split(" ").filter((w) => w.length > 3) : [];
+    if (aWhy.length >= 2 && bWhy.length >= 2) {
+      const overlap = aWhy.filter((w) => bWhy.includes(w)).length;
+      if (overlap / Math.max(aWhy.length, bWhy.length) >= 0.8) return true;
+    }
+    return false;
   });
 }
 
@@ -152,6 +193,11 @@ function validateReply(type: InteractionType, reply: string, asked: string[]): s
   if (isRepeated(reply, asked)) return "it repeats a question you already asked";
   const needsQuestion = type === "trivia" || type === "twenty_questions" || type === "guessing_game" || type === "riddle";
   if (needsQuestion && !/\?/.test(reply)) return "you must actually ask a question ending with ?";
+  if (
+    (type === "guessing_game" || type === "trivia") &&
+    /\b(?:what(?:'s| is) my name|who am i|my (?:name|age|favorite))\b/i.test(reply)
+  )
+    return "never ask the user a personal question like their name — this is a game/quiz question";
   if (type === "trivia") {
     if (/\b(favorite|favourite|how do you feel|what do you like|do you like|how are you)\b/i.test(reply))
       return "trivia must be a factual multiple-choice question, not a personal/opinion question";
@@ -223,13 +269,11 @@ export async function interactionStep(
     const retry = await call(
       `\n\nYour previous reply was REJECTED: ${problem}. Previous reply: "${truncate(reply, 200)}". Write a completely new valid reply now for the ${it.type} activity.`
     );
-    if (retry && typeof retry.reply === "string" && retry.reply.trim()) {
-      const fixed = clean(retry.reply);
-      if (!validateReply(it.type, fixed, asked)) {
-        reply = fixed;
-        Object.assign(res, retry);
-      }
-    }
+    const fixed = retry && typeof retry.reply === "string" ? clean(retry.reply) : "";
+    /* never speak a rejected (repeated/invalid) move — fail the turn instead */
+    if (!fixed || validateReply(it.type, fixed, asked)) return null;
+    reply = fixed;
+    Object.assign(res, retry);
   }
 
   it.state = res.state ?? it.state;

@@ -91,16 +91,16 @@ export function getDeviceLocation(): Promise<GeolocationResult> {
   });
 }
 
-/* ---- Nominatim (OpenStreetMap) Geocoding ---- */
+/* ---- Geocoding: Nominatim proxy/direct + Photon fallback ----
+   Packaged Electron loads dist/index.html from file:// so the Vite /nominatim
+   proxy does not exist there; direct Nominatim and Photon cover that case. */
 
 const NOMINATIM_BASE = "/nominatim";
+const NOMINATIM_ORIGIN = "https://nominatim.openstreetmap.org";
+const PHOTON_BASE = "https://photon.komoot.io";
 
-async function nominatimSearch(query: string): Promise<GeocodeResult[]> {
-  const url = `${NOMINATIM_BASE}/search?format=json&q=${encodeURIComponent(query)}&limit=5&addressdetails=1`;
-  const r = await fetch(url, { headers: { Accept: "application/json", "Accept-Language": "en" } });
-  if (!r.ok) throw new Error(`Geocoding failed: ${r.status}`);
-  const data = await r.json();
-  return data.map((d: any) => ({
+function nominatimToResult(d: any): GeocodeResult {
+  return {
     name: d.display_name,
     city: d.address?.city || d.address?.town || d.address?.village || d.address?.county || "",
     region: d.address?.state || d.address?.region || "",
@@ -108,23 +108,152 @@ async function nominatimSearch(query: string): Promise<GeocodeResult[]> {
     latitude: parseFloat(d.lat),
     longitude: parseFloat(d.lon),
     timezone: d.address?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone,
-  }));
+  };
+}
+
+export function photonToResult(f: any): GeocodeResult {
+  const p = f?.properties ?? {};
+  const coords = f?.geometry?.coordinates ?? [];
+  const nameParts = [p.name, p.street, p.city || p.town || p.village || p.county, p.state, p.country]
+    .filter(Boolean)
+    .map(String);
+  return {
+    name: [...new Set(nameParts)].join(", "),
+    city: p.city || p.town || p.village || p.county || "",
+    region: p.state || "",
+    country: p.country || "",
+    latitude: Number(coords[1]),
+    longitude: Number(coords[0]),
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+  };
+}
+
+export async function photonSearch(query: string, limit = 5): Promise<GeocodeResult[]> {
+  try {
+    const r = await fetch(`${PHOTON_BASE}/api/?q=${encodeURIComponent(query)}&limit=${limit}`, {
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!r.ok) return [];
+    const j = await r.json();
+    const feats: any[] = Array.isArray(j?.features) ? j.features : [];
+    return feats
+      .map(photonToResult)
+      .filter((g) => g.name && Number.isFinite(g.latitude) && Number.isFinite(g.longitude));
+  } catch {
+    return [];
+  }
+}
+
+export async function photonReverse(lat: number, lon: number): Promise<GeocodeResult | null> {
+  try {
+    const r = await fetch(`${PHOTON_BASE}/reverse?lat=${lat}&lon=${lon}&limit=1`, {
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(6000),
+    });
+    if (!r.ok) return null;
+    const j = await r.json();
+    const f = Array.isArray(j?.features) ? j.features[0] : null;
+    if (!f) return null;
+    const g = photonToResult(f);
+    return g.name ? g : null;
+  } catch {
+    return null;
+  }
+}
+
+async function nominatimSearch(query: string): Promise<GeocodeResult[]> {
+  const paths = [`${NOMINATIM_BASE}/search?format=json&q=${encodeURIComponent(query)}&limit=5&addressdetails=1`,
+    `${NOMINATIM_ORIGIN}/search?format=json&q=${encodeURIComponent(query)}&limit=5&addressdetails=1`];
+  for (const url of paths) {
+    try {
+      const r = await fetch(url, {
+        headers: { Accept: "application/json", "Accept-Language": "en" },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!r.ok) continue;
+      const data = await r.json();
+      if (Array.isArray(data) && data.length) return data.map(nominatimToResult);
+    } catch {
+      /* try next source */
+    }
+  }
+  return photonSearch(query);
 }
 
 async function nominatimReverse(lat: number, lon: number): Promise<GeocodeResult | null> {
-  const url = `${NOMINATIM_BASE}/reverse?format=json&lat=${lat}&lon=${lon}&addressdetails=1`;
-  const r = await fetch(url, { headers: { Accept: "application/json", "Accept-Language": "en" } });
-  if (!r.ok) return null;
-  const d = await r.json();
-  return {
-    name: d.display_name,
-    city: d.address?.city || d.address?.town || d.address?.village || d.address?.county || "",
-    region: d.address?.state || d.address?.region || "",
-    country: d.address?.country || "",
-    latitude: lat,
-    longitude: lon,
-    timezone: d.address?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone,
+  const paths = [`${NOMINATIM_BASE}/reverse?format=json&lat=${lat}&lon=${lon}&addressdetails=1`,
+    `${NOMINATIM_ORIGIN}/reverse?format=json&lat=${lat}&lon=${lon}&addressdetails=1`];
+  for (const url of paths) {
+    try {
+      const r = await fetch(url, {
+        headers: { Accept: "application/json", "Accept-Language": "en" },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!r.ok) continue;
+      const d = await r.json();
+      if (d?.display_name) {
+        const base = nominatimToResult(d);
+        return { ...base, latitude: lat, longitude: lon };
+      }
+    } catch {
+      /* try next source */
+    }
+  }
+  const approx = await getApproxLocation();
+  if (approx && Math.hypot(approx.latitude - lat, approx.longitude - lon) < 2) {
+    return {
+      name: [approx.city, approx.country].filter(Boolean).join(", ") || "Your location",
+      city: approx.city || "",
+      region: "",
+      country: approx.country || "",
+      latitude: lat,
+      longitude: lon,
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    };
+  }
+  return photonReverse(lat, lon);
+}
+
+/* ---- coarse network fallback when device geolocation is unavailable ---- */
+
+export interface ApproxLocation {
+  latitude: number;
+  longitude: number;
+  city?: string;
+  country?: string;
+}
+
+export async function getApproxLocation(): Promise<ApproxLocation | null> {
+  try {
+    const r = await fetch("https://ipwho.is/", { signal: AbortSignal.timeout(6000) });
+    if (!r.ok) return null;
+    const d = await r.json();
+    const latitude = Number(d?.latitude);
+    const longitude = Number(d?.longitude);
+    if (!d?.success || !Number.isFinite(latitude) || !Number.isFinite(longitude)) return null;
+    return { latitude, longitude, city: d.city || "", country: d.country || "" };
+  } catch {
+    return null;
+  }
+}
+
+export interface LatLon {
+  latitude: number;
+  longitude: number;
+}
+
+/* pick the route start point: live > saved > map origin */
+export function pickRouteOrigin(input: { live?: LatLon | null; saved?: LatLon | null; map?: LatLon | null }): LatLon | null {
+  const valid = (p?: LatLon | null): LatLon | null => {
+    if (!p) return null;
+    const latitude = Number(p.latitude);
+    const longitude = Number(p.longitude);
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null;
+    if (latitude === 0 && longitude === 0) return null;
+    return { latitude, longitude };
   };
+  return valid(input.live) ?? valid(input.saved) ?? valid(input.map);
 }
 
 /* ---- Timezone lookup ---- */
