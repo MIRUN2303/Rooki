@@ -54,9 +54,11 @@ import {
   decideGoal,
   runGoal,
   isGoalConfirm,
+  isGoalCancel,
   isContinuationText,
   recallGoalState,
   rememberGoalState,
+  isTaskAnswer,
   initGoalSeries,
   drawingStrokes,
   fallbackStrokes,
@@ -498,11 +500,17 @@ const TOOLS: ToolDef[] = [
       const rawGoal = String(args.goal ?? "").trim() || deps.userText.trim();
       if (!rawGoal) return { ok: false, error: "no goal provided" };
       const prev = recallGoalState();
+      const userText = deps.userText;
+      const canResume = !!prev && prev.kind !== "draw";
+      const answerToPending = canResume && !!prev!.asked && isTaskAnswer(userText, prev!.asked);
+      const confirmOrCancel = canResume && !!prev!.pending && (isGoalConfirm(userText) || isGoalCancel(userText));
       const wantContinue =
         args.continue === true ||
         args.continue === "true" ||
-        (!!prev && prev.kind !== "draw" && isContinuationText(deps.userText));
-      const resume = wantContinue && prev && prev.kind !== "draw" ? prev : null;
+        answerToPending ||
+        confirmOrCancel ||
+        (canResume && isContinuationText(userText));
+      const resume = wantContinue && canResume ? prev! : null;
       const goal = resume
         ? resume.goal.toLowerCase() === rawGoal.toLowerCase() || rawGoal.toLowerCase().includes(resume.goal.toLowerCase())
           ? rawGoal

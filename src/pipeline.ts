@@ -46,7 +46,7 @@ import {
 } from "./tools";
 import { listTasks, describeTrigger } from "./scheduler";
 import { getActiveInteraction, formatInteraction, parseGameStart, isInteractionInterrupt, stopInteraction } from "./interaction";
-import { formatObservation, goalStateContext, type GoalObservation } from "./goal";
+import { clearGoalState, formatObservation, relevantGoalStateContext, type GoalObservation } from "./goal";
 
 /* ---------------- working memory (session-only, AI-visible) ---------------- */
 
@@ -940,7 +940,7 @@ async function buildContext(text: string, settings: Settings, lang: "en" | "zh",
 
   if (cx.isFollowUp) parts.push("Follow-up: " + (cx.references.length ? cx.references.join(", ") : "previous context"));
   parts.push("Working state: " + JSON.stringify(working));
-  const prevTask = goalStateContext();
+  const prevTask = relevantGoalStateContext(text);
   if (prevTask) parts.push(prevTask);
 
   /* situational memory: scored by relevance to THIS request, not a dump */
@@ -1692,6 +1692,10 @@ export async function runTurn(
   const t0 = performance.now();
   const msg = normalizeInput(text);
 
+  /* a fresh message that does not continue/answer the previous computer task
+     abandons that remembered task so it can never leak into this turn */
+  if (!relevantGoalStateContext(msg)) clearGoalState();
+
   /* context resolution FIRST: is this a follow-up, or a new task that must
      drop the previous working context? */
   const cx = resolveContext(msg);
@@ -1895,7 +1899,7 @@ export async function runTurn(
         elements: els,
       };
       if (obs.activeWindow || obs.elements.length) {
-        const prevTask = goalStateContext();
+        const prevTask = relevantGoalStateContext(msg);
         const screenHint =
           "\n\nThe user's command was not fully understood. A live screen read is attached. Decide now: if the user is continuing/advancing the previous task, call computer.use with a clear goal and continue:true; if it is a new multi-step computer/browser task, call computer.use with a clear goal; if a visible control matches, call cursor.click; otherwise give your best short reply.";
         const screenUser = `Message: "${trunc200(msg)}"\n\nCurrent screen:\n${formatObservation(obs)}${prevTask ? `\n\n${prevTask}` : ""}\n\nReply with one JSON decision object.`;

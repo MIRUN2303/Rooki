@@ -5,6 +5,7 @@
 
 import { llmJson, type Settings } from "./memory";
 import type { ImageRef } from "./research";
+import { editDistance } from "./typo";
 
 export type GoalKind = "computer" | "draw" | "order";
 
@@ -162,12 +163,79 @@ export function recallGoalState(): RememberedGoal | null {
   }
 }
 
+export function clearGoalState(): void {
+  try {
+    localStorage.removeItem(GOAL_STATE_KEY);
+  } catch {
+    /* no storage available */
+  }
+}
+
 /* wording that continues or advances an already-running task */
 const CONTINUE_RE =
   /\b(?:continue|continuing|resume|keep\s+going|next(?:\s+step)?|then|after\s+that|also|and\s+(?:now|then|also)|go\s+back|back\s+to|again|one\s+more|first\s+one|second\s+one|third\s+one|that\s+one|do\s+it|finish\s+(?:it|the\s+task)|now\s+(?:click|open|type|select|press|scroll|choose|pick|add|fill|go|check|play|search|remove|close))\b/i;
 
 export function isContinuationText(raw: string): boolean {
   return CONTINUE_RE.test(String(raw ?? ""));
+}
+
+const ANSWER_CMD_RE =
+  /^(?:open|launch|start|close|go|navigate|click|type|search|play|write|save|press|scroll|download|upload|create|delete|remove|turn|set|run|use|take|find|show|locate|book|order|buy|call|email|message|make|put)\b/i;
+
+/* Is this message an answer to the task's own pending question (e.g. "Amma",
+   "option A", "share it to Amma" including STT typos), or a fresh command? */
+export function isTaskAnswer(raw: string, asked: GoalQuestion | null | undefined): boolean {
+  if (!asked) return false;
+  const t = String(raw ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/[.!?,]+$/g, "")
+    .replace(/\s+/g, " ");
+  if (!t || t.length > 90) return false;
+  const words = t.split(" ");
+  const opts = (asked.options ?? []).map((o) => String(o).trim().toLowerCase()).filter(Boolean);
+  for (let i = 0; i < opts.length; i++) {
+    const o = opts[i];
+    const letter = String.fromCharCode(97 + i);
+    if (words.length <= 3 && new RegExp(`^(?:option\\s+|choice\\s+)?${letter}(?:\\b|[.)])`).test(t)) return true;
+    const first = o.split(/\s+/)[0] ?? o;
+    if (t === o || t.includes(o) || (o.length >= 3 && t.includes(o.split(/\s+/)[0] ?? o))) return true;
+    if (first.length >= 3 && words.some((w) => w.length >= 3 && w !== first && editDistance(w, first) <= 1)) return true;
+  }
+  /* a short non-imperative reply right after the question is an answer */
+  if (words.length <= 5 && !ANSWER_CMD_RE.test(t)) return true;
+  return false;
+}
+
+/* Previous computer task state is only relevant to the current message when
+   the user is continuing, answering, confirming or cancelling it - never as
+   background for a fresh unrelated request from a new chat. */
+function questionsEquivalent(a: string, b: string): boolean {
+  const clean = (s: string) =>
+    String(s ?? "")
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  const na = clean(a);
+  const nb = clean(b);
+  if (!na || !nb) return false;
+  if (na === nb || na.includes(nb) || nb.includes(na)) return true;
+  const wa = na.split(" ").filter((w) => w.length > 3);
+  const wb = nb.split(" ").filter((w) => w.length > 3);
+  if (!wa.length || !wb.length) return false;
+  const overlap = wa.filter((w) => wb.includes(w) || wb.some((x) => editDistance(w, x) <= 1)).length;
+  return overlap / Math.max(wa.length, wb.length) >= 0.6;
+}
+
+export function relevantGoalStateContext(raw: string): string {
+  const snap = recallGoalState();
+  if (!snap) return "";
+  const text = String(raw ?? "");
+  if (isContinuationText(text)) return goalStateContext();
+  if (snap.asked && isTaskAnswer(text, snap.asked)) return goalStateContext();
+  if (snap.pending && (isGoalConfirm(text) || isGoalCancel(text))) return goalStateContext();
+  return "";
 }
 
 /* compact task record for the brain prompt */
@@ -436,13 +504,18 @@ export async function runGoal(
 
   /* the user's reply to the task's own question becomes the decision context */
   let choice: string | undefined;
+  let lastAnswer = "";
+  const answeredQuestions: string[] = [];
   if (opts.answer !== undefined && opts.answer.trim()) {
     const answered = opts.answer.trim().slice(0, 240);
+    lastAnswer = answered;
+    if (session.asked) answeredQuestions.push(session.asked.question);
     choice = session.asked
       ? `${session.asked.question}${session.asked.options.length ? ` [${session.asked.options.join(" | ")}]` : ""} -> user answered: ${answered}`
       : `user added: ${answered}`;
     session.asked = null;
   }
+  let repeatAskRetries = 0;
 
   if (session.pending && !opts.confirmPending) {
     return { status: "needs-confirm", action: session.pending.action, reason: session.pending.reason };
@@ -510,6 +583,18 @@ export async function runGoal(
     if (session.cancelled) return { status: "cancelled", summary: "Stopped.", steps: session.history.length };
 
     if (decision.type === "ask") {
+      const repeated = answeredQuestions.some((q) => questionsEquivalent(q, decision.question));
+      if (repeated) {
+        if (repeatAskRetries < 1) {
+          repeatAskRetries++;
+          choice = `You already asked this and the user answered: "${lastAnswer}". Do not ask it again - act on that answer now with one concrete action, or return done if it is already complete.`;
+          emit("Using your answer.");
+          continue;
+        }
+        const reason = `I kept asking the same question after you answered "${lastAnswer}", so I stopped instead of looping`;
+        if (series) return taskFailed(reason);
+        return { status: "failed", summary: reason + ".", steps: session.history.length };
+      }
       session.asked = { question: decision.question, options: decision.options };
       return {
         status: "needs-input",

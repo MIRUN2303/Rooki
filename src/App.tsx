@@ -149,6 +149,8 @@ import {
   decideGoal,
   cancelGoal,
   rememberGoalState,
+  clearGoalState,
+  isTaskAnswer,
   initGoalSeries,
   type GoalSession,
   type GoalTaskContext,
@@ -808,6 +810,8 @@ export default function App() {
   /* memory maintenance — decay old memories on boot */
   useEffect(() => {
     if (!booted) return;
+    /* a closing app ends the previous chat's task - never resume it automatically */
+    clearGoalState();
     applyMemoryDecay();
   }, [booted]);
 
@@ -2292,7 +2296,8 @@ export default function App() {
       }
     }
 
-    /* the goal asked the user a question: their reply is the choice, continue task */
+    /* the goal asked the user a question: only an answer resumes it; any
+       fresh unrelated message abandons the paused goal instead of looping */
     if (goalRef.current?.asked) {
       const session = goalRef.current;
       if (/^(?:cancel|stop|abort|never\s*mind|forget\s+it)\b/i.test(t)) {
@@ -2305,13 +2310,18 @@ export default function App() {
           },
         };
       }
-      return {
-        run: async () => {
-          const out = await runGoal(session, makeGoalIO(raw, lang), { answer: raw });
-          rememberGoalState(session, out.status);
-          handleGoalOutcome(out, lang);
-        },
-      };
+      if (isTaskAnswer(raw, session.asked)) {
+        return {
+          run: async () => {
+            const out = await runGoal(session, makeGoalIO(raw, lang), { answer: raw });
+            rememberGoalState(session, out.status);
+            handleGoalOutcome(out, lang);
+          },
+        };
+      }
+      cancelGoal(session);
+      goalRef.current = null;
+      rememberGoalState(session, "cancelled");
     }
 
     /* goal-driven computer use, drawing and ordering */

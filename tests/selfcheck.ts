@@ -782,6 +782,78 @@ gl.rememberGoalState(seriesSession, "done");
 const savedSeries = gl.recallGoalState();
 assert(savedSeries?.series?.tasks.length === 3 && savedSeries.series.current === 3, "remembered task keeps series progress");
 
+/* previous chat's remembered task never leaks into a fresh unrelated request */
+const waQuestion = {
+  question: "Which chat/contact should I select to share the image on WhatsApp?",
+  options: ["Amma", "Other chat"],
+};
+assert(gl.isTaskAnswer("Amma", waQuestion), "option name answers pending question");
+assert(gl.isTaskAnswer("option b", waQuestion), "option letter answers pending question");
+assert(gl.isTaskAnswer("Sarve the downloaded image to Arma", waQuestion), "STT typo of an option still answers pending question");
+assert(!gl.isTaskAnswer("open chrome", waQuestion), "fresh command is not an answer");
+assert(
+  !gl.isTaskAnswer(
+    "Open ChatGPT and prompt it to create natural realization tempo image and download the image and share it to among the downloads.",
+    waQuestion
+  ),
+  "new full task is not an answer"
+);
+gl.rememberGoalState(
+  {
+    goal: "share the downloaded image on WhatsApp",
+    kind: "computer",
+    history: [],
+    pending: null,
+    asked: waQuestion,
+    cancelled: false,
+  },
+  "needs-input"
+);
+assert(
+  gl.relevantGoalStateContext(
+    "Open ChatGPT and prompt it to create natural realization tempo image and download the image and share it to among the downloads."
+  ) === "",
+  "fresh unrelated request gets no previous task context"
+);
+assert(gl.relevantGoalStateContext("Shar the image to Amma").includes("WhatsApp"), "answer gets previous task context");
+assert(gl.relevantGoalStateContext("Sarve the downloaded image to Arma").includes("Amma"), "typo answer gets previous task context");
+assert(gl.relevantGoalStateContext("continue").includes("WhatsApp"), "continue gets previous task context");
+gl.clearGoalState();
+assert(gl.recallGoalState() === null && gl.relevantGoalStateContext("continue") === "", "clearGoalState drops previous task memory");
+
+/* re-asking the same answered question is retried once with the answer, then stopped */
+let repeatAskCalls = 0;
+let repeatAskChoice = "";
+const repeatAskSession = {
+  goal: "share the image",
+  kind: "computer" as const,
+  history: [],
+  pending: null,
+  asked: waQuestion,
+  cancelled: false,
+};
+const repeatAskOut = await gl.runGoal(
+  repeatAskSession,
+  {
+    observe: async () => ({ activeWindow: "WhatsApp", text: "WhatsApp", elements: [] }),
+    act: async () => ({ ok: true }),
+    decide: async (ctx) => {
+      repeatAskCalls++;
+      if (repeatAskCalls === 2) repeatAskChoice = ctx.choice ?? "";
+      return {
+        type: "ask" as const,
+        question: "Which contact or chat should I select on WhatsApp to share the downloaded temple image?",
+        options: ["Amma", "Other chat"],
+      };
+    },
+  },
+  { answer: "Shar the image to Amma" }
+);
+assert(
+  repeatAskOut.status === "failed" && repeatAskCalls === 2 && repeatAskChoice.includes("already asked"),
+  "re-asking an answered question is retried once with the answer then stopped instead of looping"
+);
+
 assert(gl.isContinuationText("continue"), "continue is a continuation");
 assert(gl.isContinuationText("now click the first result"), "next-step phrasing is a continuation");
 assert(!gl.isContinuationText("open chrome and go to example.com"), "fresh compound command is not a continuation");
