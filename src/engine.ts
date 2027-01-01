@@ -130,7 +130,7 @@ export function chatReply(text: string, lang: Lang, names: Names): string {
   if (/(who am i|my name|我是谁|我叫)/.test(t)) return whoAmIReply(names, lang);
   if (/(can you help me|help me|帮我|能帮我|help)/.test(t))
     return L === "en" ? "Yeah, of course. What's going on?" : "当然可以。怎么了？";
-  if (/(how are you|how's it going|how do you feel|你怎么样|你好吗)/.test(t))
+  if (/(how are you|how's it going|how is it going|how's your day|how is your day|how do you feel|你怎么样|你好吗)/.test(t))
     return L === "en" ? "Doing well. What's on your mind?" : "挺好的。你在想什么？";
   if (/(thank|thanks|谢谢|多谢)/.test(t))
     return L === "en" ? "Anytime." : "不客气。";

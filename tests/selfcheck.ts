@@ -122,6 +122,14 @@ assert(ix.parseGameStart("let's play a guessing game")?.type === "guessing_game"
 assert(ix.parseGameStart("switch to riddles")?.type === "riddle", "switch to riddle parses");
 assert(ix.parseGameStart("what is my name?") === null, "plain question is not a game start");
 assert(ix.parseGameStart("stop the quiz") === null, "stop request is not a game start");
+/* stale game context must never swallow small talk or a new question */
+assert(ix.isInteractionInterrupt("How is your day going?"), "small talk interrupts an active game");
+assert(ix.isInteractionInterrupt("What is the capital of France?"), "unrelated question interrupts an active game");
+assert(ix.isInteractionInterrupt("what's my name?"), "identity question interrupts an active game");
+assert(!ix.isInteractionInterrupt("Paris"), "plain answer continues the game");
+assert(!ix.isInteractionInterrupt("is it a fruit?"), "yes/no game question continues the game");
+assert(!ix.isInteractionInterrupt("give me a hint"), "hint request continues the game");
+assert(!ix.isInteractionInterrupt("I think it is a mango"), "guess continues the game");
 
 /* ---- chart series normalization: labels/values stay paired, zeros are data ---- */
 const cs = tl.normalizeChartSeries({
@@ -765,6 +773,10 @@ assert(eng.detectIntent("what's my name?") === "whoami", "what's my name routes 
 assert(eng.detectIntent("do you remember my friend's company") === "recall", "do you remember X routes to recall");
 assert(eng.detectIntent("remember my friend's company is Zoho") === "remember", "remember statement still saves");
 assert(eng.detectIntent("remember that I like jazz") === "remember", "explicit remember still saves");
+assert(
+  eng.chatReply("How is your day going?", "en", { assistant: "rooki", master: "mirun" }).includes("Doing well"),
+  "day small talk has a deterministic reply"
+);
 
 /* ---- map directions helpers: geocode fallback normalization + origin choice ---- */
 const loc = await import("../src/location");

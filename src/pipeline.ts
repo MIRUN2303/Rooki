@@ -45,7 +45,7 @@ import {
   type ToolResult,
 } from "./tools";
 import { listTasks, describeTrigger } from "./scheduler";
-import { getActiveInteraction, formatInteraction, parseGameStart } from "./interaction";
+import { getActiveInteraction, formatInteraction, parseGameStart, isInteractionInterrupt, stopInteraction } from "./interaction";
 import { formatObservation, goalStateContext, type GoalObservation } from "./goal";
 
 /* ---------------- working memory (session-only, AI-visible) ---------------- */
@@ -1711,6 +1711,13 @@ export async function runTurn(
     };
   }
 
+  /* an active game never hijacks small talk, identity questions or a new task */
+  let gameInterrupted = false;
+  if (getActiveInteraction() && isInteractionInterrupt(msg)) {
+    stopInteraction();
+    gameInterrupted = true;
+  }
+
   /* Understanding was a second full LLM call on every turn whose only use was
      the debug panel; skipping it keeps replies quick. */
   const understanding: TurnUnderstanding | null = null;
@@ -1743,7 +1750,8 @@ export async function runTurn(
   }
 
   const user = `Message: "${trunc200(msg)}"\n` + await buildContext(msg, settings, lang, cx, understanding) +
-    (deterministicMemory ? `\nMemory already saved: ${trunc150(deterministicMemory)}. Acknowledge it naturally in one short sentence.` : "");
+    (deterministicMemory ? `\nMemory already saved: ${trunc150(deterministicMemory)}. Acknowledge it naturally in one short sentence.` : "") +
+    (gameInterrupted ? `\nThe previous game/activity has ended because the user changed topic. Answer their message normally — do NOT continue or restart any game.` : "");
   const RETRY_HINT =
     "\n\nYour previous reply was malformed. Output one complete JSON object with the exact keys from the format above, no markdown. \"response\" must be the short spoken reply only — never analysis or thoughts.";
   const attempt = async (hint: string) =>

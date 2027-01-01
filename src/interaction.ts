@@ -209,6 +209,29 @@ function validateReply(type: InteractionType, reply: string, asked: string[]): s
   return null;
 }
 
+const SOCIAL_RE =
+  /\b(?:how (?:are|is|was|'s) (?:you|your (?:day|morning|evening|afternoon|night)|it going)|how(?:'s| is) it going|what(?:'s| is) up|hello|hi|hey|good (?:morning|evening|afternoon|night)|thanks|thank you|who are you|what are you|what can you do|do you (?:remember|know)|remember (?:that|my)|what(?:'s| is) my name|who am i|call me|my name is|i(?:'m| am) (?:fine|good|okay|ok|tired|bored|sad|happy)|how do you feel|tell me (?:a joke|about yourself))\b|你好|嗨|在吗|今天怎么样|谢谢|你是谁|你记得|我叫什么|我是谁/i;
+
+const GAME_TALK_RE =
+  /\b(?:hint|clue|secret|answer|guess|question|quiz|game|round|score|option|choices?|is it|is this|are they|does it|can it|has it|was it|give up|i think|maybe|probably|correct|wrong|right)\b|提示|谜底|答案|猜|问题|选项/i;
+
+const ASSISTANT_ASK_RE =
+  /^(?:what(?:'s| is| are)?|who|where|when|why|how|which|is|are|can|could|do|does|did|will|would|should|tell me|show me|remind|play|open|set|start|research|search|draw|make|write|find|give me|translate)\b/i;
+
+/* user changed topic / is chatting with the assistant — a running game must
+   not swallow this message (weak models follow the active-game context) */
+export function isInteractionInterrupt(text: string): boolean {
+  const t = text.trim();
+  if (!t) return false;
+  if (parseGameStart(t)) return true;
+  if (isCorrectionMeta(t)) return false;
+  if (GAME_TALK_RE.test(t)) return false;
+  if (SOCIAL_RE.test(t)) return true;
+  if (ASSISTANT_ASK_RE.test(t)) return true;
+  if (/\?\s*$/.test(t)) return t.split(/\s+/).filter(Boolean).length > 4;
+  return false;
+}
+
 export interface InteractionStepResult {
   reply: string;
   ended: boolean;

@@ -82,6 +82,7 @@ import {
   type SessionThread,
 } from "./memory";
 import { researchTopic, searchImages, type ImageRef, type ResearchMode } from "./research";
+import { stopInteraction } from "./interaction";
 import {
   emotionStyle,
   refAction,
@@ -1939,8 +1940,24 @@ startMic(getInputDeviceId() ?? undefined).then((r) => {
             cancelGoal(goalRef.current);
             goalRef.current = null;
           }
+          stopInteraction();
           window.dispatchEvent(new CustomEvent("rooki-media", { detail: { action: "pause" } }));
           stopAll(lang);
+        },
+      };
+    }
+
+    /* common greetings/small talk are answered deterministically so a weaker
+       local model still behaves like the cloud one (and ends any stale game) */
+    if (
+      /^(?:hi|hello|hey|yo|good\s+(?:morning|afternoon|evening)|how\s+are\s+you|how(?:'s|\s+is)\s+it\s+going|how(?:'s|\s+is)\s+your\s+day(?:\s+going)?|what(?:'s|\s+is)\s+up|thanks|thank\s+you|你好|嗨|在吗|你好吗|今天怎么样)[\s!.?]*$/i.test(
+        t
+      )
+    ) {
+      return {
+        run: async () => {
+          stopInteraction();
+          quickReply(chatReply(raw, lang, names));
         },
       };
     }
