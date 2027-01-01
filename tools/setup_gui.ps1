@@ -14,7 +14,7 @@ if (-not (Test-Path (Join-Path $Root "package.json"))) { $Root = $PSScriptRoot }
 $NodeDir = Join-Path $Root "tools\node"
 $VenvPy = Join-Path $Root "tools\venv\Scripts\python.exe"
 $Ffmpeg = Join-Path $Root "tools\sona\ffmpeg.exe"
-$ModelDir = Join-Path $Root "tools\models\tinyasr"
+$ModelDir = Join-Path $Root "tools\models\hf\hub\models--istupakov--tinyasr-onnx"
 $NodeVersion = "v22.12.0"
 $FfmpegUrl = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
 
@@ -60,7 +60,7 @@ function Get-PythonInfo {
 function Test-VenvReady {
     if (-not (Test-Path $VenvPy)) { return $false }
     try {
-        & $VenvPy -c "import tinyasr, fastapi, uvicorn, soundfile, python_multipart, piper_tts" 2>$null | Out-Null
+        & $VenvPy -c "import onnx_asr, fastapi, uvicorn, soundfile, python_multipart, piper_tts" 2>$null | Out-Null
         return ($LASTEXITCODE -eq 0)
     } catch { return $false }
 }
@@ -74,8 +74,8 @@ function Test-TtsModelReady {
 
 function Test-ModelReady {
     if (-not (Test-Path $ModelDir)) { return $false }
-    $f = @(Get-ChildItem $ModelDir -File -Filter "*.gz" -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 1MB })
-    return ($f.Count -ge 4)
+    $f = @(Get-ChildItem $ModelDir -Recurse -File -Filter "*.onnx" -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 1MB })
+    return ($f.Count -ge 3)
 }
 
 function Test-Ffmpeg {

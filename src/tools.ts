@@ -5,6 +5,7 @@
    in-app tools (research/media/memory/quiz) run through App-provided deps. */
 
 import { callAgent } from "./agent";
+import { defaultBrowserFor } from "./apps";
 import {
   createTask, listTasks, getTask, updateTask, cancelTask, completeTask,
   snoozeTask, describeTrigger, travelPlaceName, taskPlace, enrichTravelTask,
@@ -1276,12 +1277,13 @@ const TOOLS: ToolDef[] = [
 
   {
     name: "browser.navigate",
-    desc: "open a URL in the browser for viewing or interaction; args {url, browser?} where browser is chrome|brave|edge|firefox|opera|vivaldi|chromium. Use when the user wants to see a website, open a link, or view content that requires a real page",
+    desc: "open a URL in the browser for viewing or interaction; args {url, browser?, purpose?} where browser is chrome|brave|edge|firefox|opera|vivaldi|chromium. Default browser is chrome; for music playback (songs, playlists, music services) the default is brave (or pass purpose:'music'). Use when the user wants to see a website, open a link, or view content that requires a real page",
     permission: "auto",
     run: async (args) => {
       const url = String(args.url ?? "").trim();
       if (!url) return { ok: false, error: "no url provided", unsupported: true };
-      const browser = String(args.browser ?? "").trim();
+      const purpose = String(args.purpose ?? "").trim();
+      const browser = String(args.browser ?? "").trim() || (defaultBrowserFor(url, purpose) === "brave" ? "brave" : "");
       const res = await callAgent("browser.open", browser ? { url, browser } : { url });
       return res;
     },

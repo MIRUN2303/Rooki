@@ -1,4 +1,4 @@
-# Installs the TinyASR speech-to-text stack entirely inside tools/ (no admin, no C: pollution).
+# Installs the TinyASR ONNX speech-to-text stack entirely inside tools/ (no admin, no C: pollution).
 # Usage:  powershell -ExecutionPolicy Bypass -File tools/setup.ps1 [-PythonExe <path>]
 param([string]$PythonExe = "")
 $ErrorActionPreference = "Stop"
@@ -67,13 +67,13 @@ if ($needVenv) {
 
 if (-not (Test-Path $py)) { throw "venv python missing at $py" }
 
-Write-Host "Installing pip packages (TinyASR 0.3.0 + FastAPI + Piper TTS) ..."
+Write-Host "Installing pip packages (TinyASR ONNX via onnx-asr + FastAPI + Piper TTS) ..."
 & $py -m pip install --upgrade pip
-& $py -m pip install "tinyasr==0.3.0" fastapi uvicorn soundfile python-multipart piper-tts
+& $py -m pip install "onnx-asr[cpu,hub]" fastapi uvicorn soundfile python-multipart piper-tts
 if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
 
 Write-Host ""
-Write-Host "Downloading/verifying TinyASR models (~77 MB) into tools\models\tinyasr ..."
+Write-Host "Downloading/verifying TinyASR ONNX model (en-ru-uk int4, ~46 MB) into tools\models\hf ..."
 & $py (Join-Path $root "stt_server.py") --download-models
 if ($LASTEXITCODE -ne 0) { throw "TinyASR model download failed" }
 

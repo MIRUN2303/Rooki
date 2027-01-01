@@ -4,7 +4,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { INTRO_GLYPH_SVG } from "./introGlyph";
-import { speak, stopSpeaking } from "./voice";
+import { loadSettings } from "./memory";
 
 type CheckState = "pending" | "running" | "ok" | "error" | "degraded";
 export interface Check {
@@ -101,11 +101,12 @@ async function probeSTT(): Promise<{ up: boolean; stage: string }> {
   }
 }
 
-/* Boot voice — speaks through the selected Piper voice (same voice as replies).
-   Waits briefly for the local TTS server while it warms; falls back to Web
-   Speech via voice.ts if Piper is unavailable. */
+/* Boot voice - plays the saved app TTS voice (Piper), never Web Speech.
+   Waits briefly for the local TTS server while it warms. */
 function playBootVoice(): () => void {
   let stopped = false;
+  let audio: HTMLAudioElement | null = null;
+  let url = "";
   const line = "Rooki's waking up. Hang tight.";
   void (async () => {
     const deadline = Date.now() + 2500;
@@ -121,11 +122,50 @@ function playBootVoice(): () => void {
       }
       await new Promise((res) => setTimeout(res, 250));
     }
-    if (!stopped) speak(line, "en");
+    if (stopped) return;
+    const saved = loadSettings().ttsVoice;
+    const voice = saved && saved !== "system" ? saved : "en_US-hfc_female-medium";
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 9000);
+      const r = await fetch("http://127.0.0.1:8767/v1/audio/speech", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ input: line, voice, speed: 0.97 }),
+        signal: ctrl.signal,
+      });
+      clearTimeout(t);
+      if (!r.ok || stopped) return;
+      const blob = await r.blob();
+      if (stopped) return;
+      url = URL.createObjectURL(blob);
+      audio = new Audio(url);
+      audio.onended = () => {
+        if (url) URL.revokeObjectURL(url);
+        url = "";
+        audio = null;
+      };
+      await audio.play();
+    } catch {
+      if (url) URL.revokeObjectURL(url);
+      url = "";
+    }
   })();
   return () => {
     stopped = true;
-    stopSpeaking();
+    if (audio) {
+      try {
+        audio.pause();
+        audio.currentTime = 0;
+      } catch {
+        /* audio not ready */
+      }
+      audio = null;
+    }
+    if (url) {
+      URL.revokeObjectURL(url);
+      url = "";
+    }
   };
 }
 

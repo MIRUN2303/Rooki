@@ -56,6 +56,38 @@ const BROWSER_ALIASES: Record<string, string> = {
   chromium: "chromium",
 };
 
+const MUSIC_HOSTS = [
+  "music.youtube.com",
+  "open.spotify.com",
+  "play.spotify.com",
+  "spotify.com",
+  "soundcloud.com",
+  "m.soundcloud.com",
+  "music.apple.com",
+  "gaana.com",
+  "jiosaavn.com",
+  "wynk.in",
+  "deezer.com",
+  "tidal.com",
+  "listen.tidal.com",
+  "pandora.com",
+  "audiomack.com",
+  "hungama.com",
+];
+
+/* Default browser policy: music playback -> Brave, everything else -> Chrome. */
+export function defaultBrowserFor(url: string, purpose?: string): "chrome" | "brave" {
+  if (purpose === "music") return "brave";
+  try {
+    const u = new URL(url);
+    const host = u.hostname.toLowerCase().replace(/^www\./, "");
+    if (MUSIC_HOSTS.includes(host)) return "brave";
+  } catch {
+    /* not a valid URL -> generic browsing */
+  }
+  return "chrome";
+}
+
 /* Fast bind for "open google maps in chrome" / "open youtube" / "open
    site.com in brave". Installed desktop apps ("open notepad") return null. */
 export function parseBrowserPhrase(raw: string): BrowserCommand | null {
@@ -82,13 +114,17 @@ export function parseBrowserPhrase(raw: string): BrowserCommand | null {
     target = m[1].trim().replace(/\s+(?:website|site|web\s*page|page)$/, "").trim();
   }
   if (!target) return null;
-  if (/^https?:\/\//.test(target)) return { url: target, ...(browser ? { browser } : {}) };
+  const pick = (url: string): BrowserCommand => {
+    const chosen = browser ?? (defaultBrowserFor(url) === "brave" ? "brave" : undefined);
+    return { url, ...(chosen ? { browser: chosen } : {}) };
+  };
+  if (/^https?:\/\//.test(target)) return pick(target);
   if (/^[\w-]+\.(?:com|org|net|io|ai|dev|co|in|uk|app|gg|tv|me|gov|edu)(?:\/\S*)?$/.test(target)) {
-    return { url: `https://${target}`, ...(browser ? { browser } : {}) };
+    return pick(`https://${target}`);
   }
   const key = target.replace(/^the\s+/, "").replace(/\s+/g, " ").trim();
   const direct = WEB_SITES[key];
-  if (direct) return { url: direct, ...(browser ? { browser } : {}) };
+  if (direct) return pick(direct);
   if (browser) {
     return { url: `https://www.google.com/search?q=${encodeURIComponent(target)}`, browser };
   }

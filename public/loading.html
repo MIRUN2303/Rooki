@@ -282,6 +282,7 @@ body{
   const UI_URL = "http://localhost:5173/";
   const APP_URL = IS_DEV ? "http://localhost:5173/?booted=1" : "../dist/index.html?booted=1";
   const STT_URL = "http://127.0.0.1:8765/health";
+  const TTS_URL = "http://127.0.0.1:8767";
 
   const MIN_DISPLAY_MS = 3200;   /* full glyph intro runs 2.85s */
   const WATCHDOG_MS = 15000;     /* STT continues warming in background after this */
@@ -360,7 +361,47 @@ body{
 
   setTimeout(() => { minElapsed = true; }, MIN_DISPLAY_MS);
 
-  function playBootVoice() {
+  /* Boot voice - speaks with the app's selected Piper voice (TTS server default),
+     not the system Web Speech voice. Falls back to the static clip only if the
+     local TTS server is unavailable. */
+  async function playBootVoice() {
+    const line = "Rooki's waking up. Hang tight.";
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    let ready = false;
+    const deadline = Date.now() + 3500;
+    while (Date.now() < deadline) {
+      try {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 800);
+        const r = await fetch(`${TTS_URL}/health`, { signal: ctrl.signal, cache: "no-store" });
+        clearTimeout(t);
+        if (r.ok) { ready = true; break; }
+      } catch {}
+      await wait(200);
+    }
+    if (ready) {
+      try {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 9000);
+        const r = await fetch(`${TTS_URL}/v1/audio/speech`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ input: line, speed: 0.97 }),
+          signal: ctrl.signal,
+        });
+        clearTimeout(t);
+        if (r.ok) {
+          const blob = await r.blob();
+          const url = URL.createObjectURL(blob);
+          const audio = new Audio(url);
+          const cleanup = () => URL.revokeObjectURL(url);
+          audio.onended = cleanup;
+          audio.onerror = cleanup;
+          await audio.play();
+          return;
+        }
+      } catch {}
+    }
     try {
       const audio = new Audio("boot-greeting.wav");
       audio.volume = 1;

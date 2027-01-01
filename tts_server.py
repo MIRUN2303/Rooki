@@ -32,6 +32,7 @@ except ImportError as e:
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 MODEL_DIR = Path(_HERE) / "tools" / "models" / "piper"
+VOICE_PREF = MODEL_DIR / ".default_voice"
 DEFAULT_VOICE = "en_US-hfc_female-medium"
 VOICE_NAME = os.environ.get("ROOKI_TTS_VOICE", DEFAULT_VOICE).strip() or DEFAULT_VOICE
 HF_BASE = "https://huggingface.co/rhasspy/piper-voices/resolve/main/"
@@ -53,7 +54,25 @@ app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], all
 
 loaded: dict[str, PiperVoice] = {}
 sample_rates: dict[str, int] = {}
-default_voice = VOICE_NAME if VOICE_NAME in VOICES else DEFAULT_VOICE
+
+
+def saved_default_voice() -> str | None:
+    try:
+        name = VOICE_PREF.read_text(encoding="utf-8").strip()
+        return name if name in VOICES else None
+    except OSError:
+        return None
+
+
+def remember_default_voice(name: str) -> None:
+    try:
+        MODEL_DIR.mkdir(parents=True, exist_ok=True)
+        VOICE_PREF.write_text(name, encoding="utf-8")
+    except OSError as e:
+        logger.warning(f"could not persist default voice: {e}")
+
+
+default_voice = saved_default_voice() or (VOICE_NAME if VOICE_NAME in VOICES else DEFAULT_VOICE)
 READY = False
 STAGE = "starting"
 _lock = threading.Lock()
@@ -173,6 +192,23 @@ async def list_voices():
             for name, meta in VOICES.items()
         ],
     }
+
+
+class DefaultVoiceRequest(BaseModel):
+    voice: str
+
+
+@app.post("/v1/default-voice")
+async def set_default_voice(req: DefaultVoiceRequest):
+    global default_voice
+    name = req.voice.strip()
+    if name not in VOICES:
+        return JSONResponse({"error": f"unknown voice {name!r}"}, status_code=400)
+    if not voice_installed(name):
+        return JSONResponse({"error": f"voice {name!r} is not installed"}, status_code=404)
+    default_voice = name
+    remember_default_voice(name)
+    return {"ok": True, "default": name}
 
 
 class SpeakRequest(BaseModel):

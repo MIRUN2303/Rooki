@@ -282,7 +282,15 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   useEffect(() => {
-    setTtsVoice(settings.ttsVoice || "");
+    const voice = settings.ttsVoice || "en_US-hfc_female-medium";
+    setTtsVoice(voice);
+    /* loading screen reads the TTS server default; system voice falls back to the default Piper voice */
+    const bootVoice = voice === "system" ? "en_US-hfc_female-medium" : voice;
+    fetch("http://127.0.0.1:8767/v1/default-voice", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ voice: bootVoice }),
+    }).catch(() => {});
   }, [settings.ttsVoice]);
   const [trace, setTrace] = useState<TurnTrace[]>([]);
   const [debugOpen, setDebugOpen] = useState(false);
@@ -767,7 +775,7 @@ export default function App() {
       }
       pushMsg({ role: "ai", text: line, accent: STATE_COLORS.completed.accent });
       floatConversation("", line, "completed");
-      if (speakOn && "speechSynthesis" in window) {
+      if (speakOn) {
         resetRecord();
         clearBootPoll();
         const started = speak(line, lang, { rate: 0.97, pitch: 1.03 }, () => {
@@ -789,7 +797,7 @@ export default function App() {
               return;
             }
             const synth = window.speechSynthesis;
-            const active = synth.speaking || synth.pending || audio.state === "speaking";
+            const active = !!synth?.speaking || !!synth?.pending || audio.state === "speaking";
             if (active) {
               everSpoke = true;
               return;

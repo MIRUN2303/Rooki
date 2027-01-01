@@ -926,7 +926,7 @@ Tools:
 - app.open {name}
 - app.focus {name}
 - app.list {}
-- browser.navigate {url, browser?} (browser = chrome|brave|edge|firefox|opera|vivaldi|chromium)
+- browser.navigate {url, browser?} (browser = chrome|brave|edge|firefox|opera|vivaldi|chromium; default chrome, use brave for music playback sites)
 - wait {seconds} (1-15; wait for loading, generating, downloading or a slow screen to update)
 - files.recent {path, days?} (recently modified files newest first; use path "~/Downloads" to see downloaded files)
 - files.list {path} (list a folder; use path "~/Downloads")
@@ -944,7 +944,7 @@ How to work:
 3. Downloading from a website/app: click the visible Download/Save button (if buttons only show on hover, move the cursor onto the image first, then click Download). A click is NOT proof of download: call files.recent {path:"~/Downloads", days:1} and confirm a NEW file with a fresh timestamp now exists. Only return done for a download part once that file is confirmed, and put its exact full path in the summary.
 4. Finding a file: use files.recent {path:"~/Downloads", days:1} or files.list {path:"~/Downloads"} - never browse folders with clicks or keys. A successful files.* result is real evidence even though the screen does not change.
 5. Sharing on WhatsApp: call whatsapp.send with the exact file path from files.recent/files.list. Never share a guessed, old or unconfirmed file. Use the contact name the user said; fix only obvious speech-to-text variants of an already-known contact (Umma/Ammar/Ammon/Amar -> Amma when Amma is the contact). Never click through WhatsApp manually.
-6. Websites/apps: to open a site use browser.navigate with a full https:// url (or ctrl+l, type url, enter); to open an app use app.open with the real app name (fix misheard names like OpenCHAT GPT -> ChatGPT); to prompt a chat app type the prompt with keyboard.type and press enter. If the screen read shows nothing or no active window, app.open / app.focus / browser.navigate still work.
+6. Websites/apps: to open a site use browser.navigate with a full https:// url (or ctrl+l, type url, enter); default browser is chrome, and for music playback (songs, playlists, music services) pass browser:"brave"; to open an app use app.open with the real app name (fix misheard names like OpenCHAT GPT -> ChatGPT); to prompt a chat app type the prompt with keyboard.type and press enter. If the screen read shows nothing or no active window, app.open / app.focus / browser.navigate still work.
 7. Never repeat an action that failed or made no visible change - choose a different action or approach.
 8. Done: return done ONLY when the result is visible on screen or proven by a tool result; copy evidence exactly from visible text or the latest tool result. For files include the exact filename/path in the summary. For shopping, leave payment/order buttons to the user confirmation gate.
 9. If an app/chat part is only to submit a prompt, return done as soon as the prompt is sent even if the result is still generating - the next part waits for it.

@@ -28,7 +28,7 @@
 
 ## What is ROOKI?
 
-**ROOKI** is an open-source, voice-controlled **AI desktop assistant** built with **Electron, React, TypeScript and Vite**. It runs as a sleek Windows desktop app: always-on voice capture with local **speech-to-text (TinyASR, English + Tamil/Indic)**, natural spoken replies, persistent memory, and an AI agent that can actually operate tools on your computer.
+**ROOKI** is an open-source, voice-controlled **AI desktop assistant** built with **Electron, React, TypeScript and Vite**. It runs as a sleek Windows desktop app: always-on voice capture with local **speech-to-text (TinyASR ONNX, English-only)**, natural spoken replies, persistent memory, and an AI agent that can actually operate tools on your computer.
 
 Unlike a plain chatbot, ROOKI lives on your desktop with a real interface: a **research dock**, **image results**, **calendar & reminders**, **interactive map with live-location routing**, **YouTube Music/Video player with queueing**, **chart + diagram panels**, and a **minimized floating mini-card** that keeps a live audio wave, chat history and notifications visible while other windows are in use.
 
@@ -39,7 +39,7 @@ Unlike a plain chatbot, ROOKI lives on your desktop with a real interface: a **r
 ## Key Features
 
 - **Always-on voice conversation** — speaks, listens, supports barge-in ("stop"), and captures the first utterance after every reply without repeating yourself.
-- **Local speech-to-text** — TinyASR 0.3.0 with English + Tamil/Telugu/Kannada/Malayalam packs in a local FastAPI server on port `8765`; Tamil and English are auto-detected, no cloud STT needed.
+- **Local speech-to-text** - TinyASR ONNX (`en-ru-uk` int4 via `onnx-asr`) in a local FastAPI server on port `8765`; English-only for now, no cloud STT needed.
 - **Configurable AI brain** — local **Ollama** or cloud **Groq / Gemini** through one provider layer, with tool calling, planning and structured output.
 - **Long-term memory** — remembers facts, preferences, names and projects; recall, decay and session summaries across restarts.
 - **AI diagram painter** — requests like *"draw a diagram of the water cycle"* fetch a reference image and paint the left panel with **reference-traced curved brush strokes** while showing the source reference on the right.
@@ -61,7 +61,7 @@ Unlike a plain chatbot, ROOKI lives on your desktop with a real interface: a **r
 |---|---|
 | Desktop shell | **Electron 28** (Windows tray, floating window, IPC, auto service orchestration) |
 | UI | **React 18**, **TypeScript 5**, **Vite 6**, custom CSS |
-| STT | **Python FastAPI + TinyASR 0.3.0** (`tinyasr`), verified English + Indic models in `tools/models/tinyasr` |
+| STT | **Python FastAPI + TinyASR ONNX** (`onnx-asr`), `en-ru-uk` int4 model cached in `tools/models/hf` |
 | LLM providers | **Ollama** (local), **Groq**, **Gemini** |
 | Map | **Leaflet** + routing/geocoding |
 | Agent bridge | **Node.js** local server on port `8766` + **Playwright** Chromium for browser/image work |
@@ -116,7 +116,7 @@ npm run desktop:build # package a Windows installer via electron-builder
 src/                 React + TypeScript app (App, voice pipeline, scheduler,
                      map, panels, tools, memory, providers, UI control, layout)
 electron/            Desktop shell (main.cjs, preload, floater mini-card)
-stt_server.py        Local TinyASR speech-to-text server (English + Tamil/Indic)
+stt_server.py        Local TinyASR ONNX speech-to-text server (English-only)
 tools/agent/         Local agent bridge (server.mjs, Playwright paint studio)
 setup.cmd            One-click setup launcher (opens tools/setup_gui.ps1 window)
 tools/setup_gui.ps1  Setup GUI: detects installed tools, asks approval, installs

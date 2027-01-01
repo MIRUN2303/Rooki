@@ -422,7 +422,7 @@ export default function SettingsModal({ open, settings, onChange, onClose, onCle
                   </button>
                 </div>
                 <p className="set-hint">
-                  English voices only for now. Male picks: Ryan, HFC Male, Joe or Alan. Loading screen and replies use the selected voice.
+                  English voices only for now. Male picks: Ryan, HFC Male, Joe or Alan. Replies and the loading screen use this Piper voice (the loading screen picks it up from the next launch; System voice only affects replies).
                 </p>
               </div>
               </>

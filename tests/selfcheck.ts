@@ -200,6 +200,12 @@ assert(
     migrated.activeProvider === "ollama",
   "legacy local groq-slot config migrates to Ollama"
 );
+store.set("rooki.settings.v1", JSON.stringify({ ttsVoice: "en_US-ryan-high", audioInputDeviceId: "mic1" }));
+const migratedVoice = mem.loadSettings();
+assert(
+  migratedVoice.ttsVoice === "en_US-ryan-high" && migratedVoice.audioInputDeviceId === "mic1",
+  "voice and audio device settings survive migration"
+);
 
 /* ---- scheduler accepts a future clock time today (hour/minute only) ---- */
 const target = new Date(Date.now() + 3600000);
@@ -412,6 +418,12 @@ assert(
   "web app phrase picks site and requested browser"
 );
 assert(apps.parseBrowserPhrase("open youtube")?.url === "https://www.youtube.com", "web site phrase resolves");
+assert(apps.defaultBrowserFor("https://www.google.com") === "chrome", "generic browsing defaults to chrome");
+assert(apps.defaultBrowserFor("https://music.youtube.com/watch?v=x") === "brave", "music site defaults to brave");
+assert(apps.defaultBrowserFor("https://open.spotify.com/playlist/1") === "brave", "spotify defaults to brave");
+assert(apps.defaultBrowserFor("https://example.com", "music") === "brave", "music purpose defaults to brave");
+assert(apps.parseBrowserPhrase("open youtube music")?.browser === "brave", "music site phrase picks brave");
+assert(apps.parseBrowserPhrase("open youtube")?.browser === undefined, "non-music phrase leaves browser to chrome default");
 assert(apps.parseBrowserPhrase("open google map in the browser")?.url === "https://www.google.com/maps", "browser word does not block site phrase");
 assert(apps.parseBrowserPhrase("open notepad") === null, "desktop app is not a web site phrase");
 assert(apps.parseBrowserPhrase("open the research tab") === null, "panel is not a web site phrase");
