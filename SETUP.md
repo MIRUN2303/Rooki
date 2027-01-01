@@ -89,7 +89,7 @@ npx playwright install chromium    # agent browser tool (downloads into the proj
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\setup.ps1
 ```
-This creates `tools\venv`, installs `onnx-asr[cpu,hub] fastapi uvicorn kokoro soundfile`,
+This creates `tools\venv`, installs `onnx-asr[cpu,hub] fastapi uvicorn soundfile`,
 and downloads the TinyASR int4 model (~46 MB) into `tools\models\hf`. Fast, idempotent: safe to re-run.
 
 ### 3.4 Sanity check the wiring

@@ -16,8 +16,8 @@ Write-Host "Installing pip packages (TinyASR via onnx-asr + FastAPI) ..."
 & $py -m pip install "git+https://github.com/istupakov/onnx-asr"
 
 Write-Host ""
-Write-Host "Installing Kokoro TTS ..."
-& $py -m pip install kokoro soundfile
+Write-Host "Installing audio I/O ..."
+& $py -m pip install soundfile
 
 Write-Host ""
 Write-Host "Downloading TinyASR model (~46MB int4) into tools\models ..."
@@ -26,4 +26,3 @@ $env:HF_HOME = Join-Path $PSScriptRoot "models\hf"
 
 Write-Host ""
 Write-Host "Done. Start the server with:  tools\venv\Scripts\python.exe stt_server.py"
-Write-Host "Kokoro TTS will download its model on first run."
