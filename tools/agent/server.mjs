@@ -746,6 +746,7 @@ const TOOLS = new Set([
   "keyboard.type",
   "keyboard.press",
   "screen.look",
+  "whatsapp.send",
 ]);
 
 function run(tool, args) {

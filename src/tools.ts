@@ -218,6 +218,15 @@ const os = (name: string, desc: string, permission: "auto" | "confirm" = "auto")
         .join(", ");
       return `screen ${d.width}x${d.height}; active window: ${d.activeWindow || "unknown"}; visible controls: ${names || "none detected"}`;
     }
+    if (name === "whatsapp.send") {
+      const action = String(d.action ?? "sent");
+      const contact = String(d.contact ?? "");
+      const leaf = d.file ? String(d.file).split(/[\\/]/).pop() : "";
+      const note = d.verified === false ? " (unverified)" : "";
+      if (action === "opened") return `opened chat with ${contact} on WhatsApp${note}`;
+      if (action === "shared") return `shared ${leaf} with ${contact} on WhatsApp${d.message ? " with a message" : ""}${note}`;
+      return `sent message to ${contact} on WhatsApp${note}`;
+    }
     return JSON.stringify(data);
   },
 });
@@ -492,6 +501,7 @@ const TOOLS: ToolDef[] = [
   os("keyboard.type", "type text into the currently focused field or app; args {text}"),
   os("keyboard.press", "press a key or shortcut on the focused app; args {key: 'enter'|'tab'|'esc'|'ctrl+l'|'ctrl+a'|'alt+f4'|...}"),
   os("screen.look", "see the screen: screenshot + active window + visible UI controls with positions; use for what is on screen, reading the screen, finding a button or link before clicking"),
+  os("whatsapp.send", "send a WhatsApp message and/or share a file/image with a contact by name; args {contact, message?, file?} - file can be a full path or 'downloaded'/'latest' for the newest downloaded image; omit message and file to just open the chat"),
   {
     name: "computer.use",
     desc: "run a multi-step task on the real computer: reads the screen, the AI picks ONE action, runs it, reads the screen again, repeats until the goal is done. Use for anything needing several steps across apps/browser (open chrome and go to a site, search and play a video, fill a form)",
@@ -566,13 +576,6 @@ const TOOLS: ToolDef[] = [
           return { ok: r.ok, summary: r.summary, error: r.error };
         },
         decide: (ctx) => decideGoal(deps.settings, ctx.goal, ctx.kind, ctx.obs, ctx.history, ctx.choice, ctx.task),
-        screenshot: async () => {
-          const look = toolByName("screen.look");
-          if (!look) return undefined;
-          const r = await executeTool(look, { image: true }, deps);
-          const d = (r.data ?? {}) as { imageDataUrl?: string };
-          return r.ok && typeof d.imageDataUrl === "string" ? d.imageDataUrl : undefined;
-        },
       }, { confirmPending, answer });
       rememberGoalState(session, outcome.status);
       const steps = session.history.filter((s: GoalStep) => s.tool !== "__done_claim__").length;
@@ -603,12 +606,11 @@ const TOOLS: ToolDef[] = [
             history: session.history,
             question: outcome.question,
             options: outcome.options,
-            screenshot: outcome.screenshot,
             continued: !!resume,
           },
         };
       }
-      /* stuck with a screenshot question: speak that exact question and wait */
+      /* stuck with a question: speak that exact question and wait */
       if ("question" in outcome && typeof outcome.question === "string" && outcome.question) {
         return {
           ok: false,
@@ -620,7 +622,6 @@ const TOOLS: ToolDef[] = [
             history: session.history,
             question: outcome.question,
             options: [],
-            screenshot: "screenshot" in outcome ? outcome.screenshot : undefined,
             continued: !!resume,
           },
         };

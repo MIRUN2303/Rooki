@@ -13,7 +13,7 @@ export interface AgentResult {
 export async function callAgent(tool: string, args: Record<string, unknown> = {}): Promise<AgentResult> {
   try {
     const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), 30000);
+    const t = setTimeout(() => ctrl.abort(), 45000);
     const r = await fetch("/agent/call", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

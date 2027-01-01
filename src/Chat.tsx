@@ -45,7 +45,6 @@ export interface Message {
   stats?: Stat[];
   sources?: SourceRef[];
   accent?: string;
-  image?: string;
 }
 
 const loc = (b: Bi, lang: Lang) => b[lang];
@@ -62,9 +61,6 @@ function MessageRow({ m, lang }: { m: Message; lang: Lang }) {
             <span>ROOKI</span>
           </div>
           <StreamText text={m.text} accent={m.accent || "#7c5cff"} />
-          {m.image && (
-            <img className="msg-shot" src={m.image} alt="current screen" title="Current screen" />
-          )}
           {m.stats && (
             <div className="msg-stats">
               {m.stats.map((s, i) => (

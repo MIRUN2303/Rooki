@@ -608,16 +608,13 @@ assert(retryOut.status === "done" && retryDecides === 2 && retryObserves >= 2, "
 /* task continuation + asking the user before deciding */
 let answerChoice: string | undefined;
 const askSession = { goal: "buy headphones", kind: "computer" as const, history: [], pending: null, cancelled: false };
-const askShot = "data:image/jpeg;base64,ASKSHOT";
 const askOut = await gl.runGoal(askSession, {
   observe: async () => ({ activeWindow: "Store", text: "Store", elements: [] }),
   act: async () => ({ ok: true }),
   decide: async () => ({ type: "ask" as const, question: "Which one should I pick?", options: ["Black", "White"] }),
-  screenshot: async () => askShot,
 });
 const askInfo = askOut.status === "needs-input" ? askOut : null;
 assert(!!askInfo && askInfo.question === "Which one should I pick?" && askInfo.options.length === 2, "goal stops and asks the user when it needs a choice");
-assert(askInfo.screenshot === askShot, "asking the user attaches the current screen");
 assert(askSession.asked?.question === "Which one should I pick?", "question stored on the session");
 gl.rememberGoalState(askSession, askOut.status);
 const recalled = gl.recallGoalState();
@@ -687,7 +684,6 @@ assert(cappedOut.status === "stopped" && cappedSteps === 3, "step cap still stop
 /* a repeated no-op action is nudged once then stopped instead of looping to the cap */
 let repeatActs = 0;
 let repeatChoices = 0;
-const stuckShot = "data:image/jpeg;base64,STUCKSHOT";
 const repeatSession = { goal: "open google map in chrome", kind: "computer" as const, history: [], pending: null, cancelled: false };
 const repeatOut = await gl.runGoal(repeatSession, {
   observe: async () => ({ activeWindow: "Chrome", text: "New Tab", elements: [] }),
@@ -699,16 +695,12 @@ const repeatOut = await gl.runGoal(repeatSession, {
     if (ctx.choice) repeatChoices++;
     return { type: "act" as const, action: { tool: "app.open", args: { name: "google map in chrome" } } };
   },
-  screenshot: async () => stuckShot,
 });
 assert(
   repeatOut.status === "failed" && repeatActs === 1 && repeatChoices === 1 && repeatOut.steps === 1,
   "repeated no-op step is nudged once and stopped without looping"
 );
-assert(
-  repeatOut.status === "failed" && !!repeatOut.question && repeatOut.screenshot === stuckShot,
-  "stuck task attaches its screenshot and asks the user"
-);
+assert(repeatOut.status === "failed" && !!repeatOut.question, "stuck task asks the user for guidance");
 assert(
   !!repeatSession.asked?.openEnded && gl.isTaskAnswer("click the paperclip icon on the right", repeatSession.asked),
   "free-form guidance replies resume a stuck task question"
@@ -1481,5 +1473,38 @@ assert(gl.cancelActiveGoal(), "cancelActiveGoal finds the running goal");
 const cancelGoalRes = await cancelGoalPromise;
 releaseDecision({ type: "done", summary: "late", evidence: "Message" });
 assert(cancelGoalRes.status === "cancelled", "cancelActiveGoal interrupts an in-flight goal await");
+
+/* ---- WhatsApp send tool + tool-result completion evidence ---- */
+assert(
+  !!tl.toolByName("whatsapp.send") && tl.CATALOG.includes("whatsapp.send"),
+  "whatsapp.send tool is registered and advertised"
+);
+assert(
+  tl.toolByName("whatsapp.send")!.render({ action: "shared", contact: "Amma", file: "C:\\Users\\me\\Downloads\\cat.png", message: "hi" }) ===
+    "shared cat.png with Amma on WhatsApp with a message",
+  "whatsapp share summary names file and contact"
+);
+const waTasks = gl.splitTaskSeries("create an image, then share it to Amma on whatsapp");
+assert(
+  waTasks.length === 2 && waTasks[0] === "create an image" && waTasks[1] === "share it to Amma on whatsapp",
+  "whatsapp share splits as a separate task-series part"
+);
+assert(gl.tasksLinked(waTasks[0], waTasks[1]), "share step is linked to the created image");
+let waActs = 0;
+const waSession = { goal: "send hi to Amma on whatsapp", kind: "computer" as const, history: [], pending: null, cancelled: false };
+const waOut = await gl.runGoal(waSession, {
+  observe: async () => ({ activeWindow: "WhatsApp", text: "", elements: [] }),
+  act: async () => {
+    waActs++;
+    return { ok: true, summary: "sent message to Amma on WhatsApp" };
+  },
+  decide: async () => {
+    if (!waSession.history.some((s) => s.tool === "whatsapp.send")) {
+      return { type: "act" as const, action: { tool: "whatsapp.send", args: { contact: "Amma", message: "hi" } } };
+    }
+    return { type: "done" as const, summary: "Message sent to Amma", evidence: "sent message to Amma on WhatsApp" };
+  },
+});
+assert(waOut.status === "done" && waActs === 1, "whatsapp.send result counts as done evidence when WhatsApp exposes no screen text");
 
 console.log("selfcheck OK");

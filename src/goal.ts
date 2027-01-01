@@ -97,17 +97,15 @@ export interface GoalIO {
   }) => Promise<GoalDecision>;
   onEvent?: (text: string) => void;
   maxSteps?: number;
-  /* current-screen JPEG data URL attached when the task stops to ask the user */
-  screenshot?: () => Promise<string | undefined>;
 }
 
 export type GoalOutcome =
   | { status: "done"; summary: string; steps: number }
   | { status: "needs-confirm"; action: GoalAction; reason: string }
-  | { status: "needs-input"; question: string; options: string[]; steps: number; screenshot?: string }
+  | { status: "needs-input"; question: string; options: string[]; steps: number }
   | { status: "cancelled"; summary: string; steps: number }
-  | { status: "failed"; summary: string; steps: number; question?: string; screenshot?: string }
-  | { status: "stopped"; summary: string; steps: number; question?: string; screenshot?: string };
+  | { status: "failed"; summary: string; steps: number; question?: string }
+  | { status: "stopped"; summary: string; steps: number; question?: string };
 
 const activeGoals = new Set<GoalSession>();
 
@@ -248,6 +246,19 @@ function questionsEquivalent(a: string, b: string): boolean {
   return overlap / Math.max(wa.length, wb.length) >= 0.6;
 }
 
+function askedSameThingAgain(prev: string[], question: string, options: string[], answer: string): boolean {
+  if (prev.some((p) => questionsEquivalent(p, question))) return true;
+  const skip = new Set([
+    "which", "what", "the", "chat", "contact", "named", "should", "open", "select", "search",
+    "share", "with", "send", "want", "use", "please", "option", "choose", "image", "file",
+  ]);
+  const toks = (s: string) => norm(s).split(" ").filter((w) => w.length >= 4 && !skip.has(w));
+  const ans = toks(answer);
+  if (!ans.length) return false;
+  const hay = new Set([...toks(question), ...options.flatMap((o) => toks(o))]);
+  return ans.some((w) => hay.has(w) || [...hay].some((h) => editDistance(w, h) <= 1));
+}
+
 export function relevantGoalStateContext(raw: string): string {
   const snap = recallGoalState();
   if (!snap) return "";
@@ -283,7 +294,7 @@ export function goalStateContext(): string {
 }
 
 const ACTION_VERB =
-  "(?:then\\s+)?(?:open|launch|start|close|type|press|click|go|navigate|search|play|watch|write|save|copy|paste|select|scroll|download|upload|send|create|delete|remove|turn|set|wait|drag|fill|choose|pick|add|visit|enter|login|log|check|find|show|locate|book|order|call|message|email|take|move|run|use|make|put|prompt|ask|tell)";
+  "(?:then\\s+)?(?:open|launch|start|close|type|press|click|go|navigate|search|play|watch|write|save|copy|paste|select|scroll|download|upload|send|share|create|delete|remove|turn|set|wait|drag|fill|choose|pick|add|visit|enter|login|log|check|find|show|locate|book|order|call|message|email|take|move|run|use|make|put|prompt|ask|tell)";
 
 /* A series of tasks given in one request ("open chrome and go to youtube,
    then search X") split into ordered, separately verified steps. */
@@ -506,7 +517,7 @@ function historyText(history: GoalStep[]): string {
     .slice(-8)
     .map((s, i) => {
       const args = JSON.stringify(s.args).slice(0, 140);
-      const outcome = s.ok ? (s.seen ? "ok, screen changed" : "ok, no visible change") : `failed: ${s.note}`;
+      const outcome = s.ok ? (s.note || (s.seen ? "ok, screen changed" : "ok, no visible change")) : `failed: ${s.note}`;
       return `${i + 1}. ${s.tool} ${args} -> ${outcome}`;
     })
     .join("\n");
@@ -595,24 +606,15 @@ async function runGoalLoop(
   let taskStart = series?.taskStart ?? 0;
   const actionCount = () => session.history.filter((s) => s.tool !== "__done_claim__").length;
   const currentTask = () => (series ? series.tasks[series.current] ?? session.goal : session.goal);
-  const captureScreen = async (): Promise<string | undefined> => {
-    try {
-      if (session.cancelled) return undefined;
-      return await io.screenshot?.();
-    } catch {
-      return undefined;
-    }
-  };
-  /* stuck: attach the live screen and ask the user instead of a blind retry loop */
+  /* stuck: ask the user for guidance instead of a blind retry loop */
   const stuck = async (
     reason: string,
     status: "failed" | "stopped" = "failed",
     summary?: string
   ): Promise<GoalOutcome> => {
-    const screenshot = await captureScreen();
-    const question = `I got stuck: ${reason}. Here is the screen right now - tell me what to do next and I'll continue.`;
+    const question = `I got stuck: ${reason}. Tell me what to do next and I'll continue.`;
     session.asked = { question, options: [], openEnded: true };
-    return { status, summary: summary ?? reason, steps: session.history.length, question, screenshot };
+    return { status, summary: summary ?? reason, steps: session.history.length, question };
   };
   const taskFailed = (reason: string, status: "failed" | "stopped" = "failed"): Promise<GoalOutcome> => {
     const part = series ? `part ${series.current + 1}/${series.tasks.length} ("${currentTask()}") ` : "";
@@ -674,7 +676,9 @@ async function runGoalLoop(
     if (session.cancelled) return stopped();
 
     if (decision.type === "ask") {
-      const repeated = answeredQuestions.some((q) => questionsEquivalent(q, decision.question));
+      const repeated =
+        answeredQuestions.length > 0 &&
+        askedSameThingAgain(answeredQuestions, decision.question, decision.options, lastAnswer);
       if (repeated) {
         if (repeatAskRetries < 1) {
           repeatAskRetries++;
@@ -686,14 +690,12 @@ async function runGoalLoop(
         if (series) return taskFailed(reason);
         return stuck(reason);
       }
-      const screenshot = await captureScreen();
       session.asked = { question: decision.question, options: decision.options };
       return {
         status: "needs-input",
         question: decision.question,
         options: decision.options,
         steps: session.history.length,
-        screenshot,
       };
     }
 
@@ -708,7 +710,12 @@ async function runGoalLoop(
       return stuck(decision.reason || "the step could not be completed");
     }
     if (decision.type === "done") {
-      if (!observationContains(obs, decision.evidence)) {
+      /* a verified tool result (e.g. whatsapp.send, whose app exposes no UIA text)
+         is real evidence too - not only text visible in the screen read */
+      const lastOk = [...taskHistory].reverse().find((s) => s.ok && s.note);
+      const provenByTool =
+        !!lastOk && observationContains({ activeWindow: "", text: lastOk.note, elements: [] }, decision.evidence);
+      if (!observationContains(obs, decision.evidence) && !provenByTool) {
         session.history.push({
           tool: "__done_claim__",
           args: { evidence: decision.evidence },
@@ -752,6 +759,17 @@ async function runGoalLoop(
        once, then stop instead of burning the whole step budget on a loop */
     const prev = taskHistory[taskHistory.length - 1];
     const actSig = decision.action.tool + ":" + JSON.stringify(decision.action.args ?? {});
+    const sameNoChange = taskHistory.filter(
+      (s) =>
+        s.tool === decision.action.tool &&
+        JSON.stringify(s.args ?? {}) === JSON.stringify(decision.action.args ?? {}) &&
+        !s.seen
+    ).length;
+    if (sameNoChange >= 2) {
+      const reason = "the same action kept making no visible change, so I stopped instead of looping";
+      if (series) return taskFailed(reason);
+      return stuck(reason);
+    }
     const prevSig = prev ? prev.tool + ":" + JSON.stringify(prev.args ?? {}) : "";
     if (prev && !prev.seen && actSig === prevSig) {
       stagnant++;
@@ -809,6 +827,7 @@ const ALLOWED_TOOLS = new Set([
   "app.open",
   "app.focus",
   "browser.navigate",
+  "whatsapp.send",
   "cursor.move",
   "cursor.click",
   "cursor.scroll",
@@ -844,18 +863,20 @@ Tools:
 - app.focus {name}
 - app.list {}
 - browser.navigate {url, browser?} (browser = chrome|brave|edge|firefox|opera|vivaldi|chromium)
+- whatsapp.send {contact, message?, file?} (send a WhatsApp message / share a file or image with a contact; file can be a path or "downloaded" for the newest downloaded image; omit message and file to open the chat)
 - cursor.click {name} (visible control text) or {x,y}
 - cursor.move {x,y}
 - cursor.scroll {direction:"up"|"down", amount:1-10}
 - keyboard.type {text}
 - keyboard.press {key} (enter, tab, esc, ctrl+l, ctrl+a, ...)
-Rules: use exact visible control names; never repeat a step that failed or showed no visible change; to open a website use browser.navigate with a full https:// url (or ctrl+l, keyboard.type url, enter); to open an app use app.open with the real app name (fix misheard names like OpenCHAT GPT -> ChatGPT); to send a prompt in a chat app, type the prompt with keyboard.type and then press enter; for shopping search the item, pick a product, add to cart, go to checkout, and leave payment/order buttons to the user confirmation gate. If the screen read shows nothing or no active window, do not give up on an opening step: app.open / app.focus / browser.navigate still works. If you are unsure, or the task needs a choice only the user can make (which result/product/account/option to pick, missing detail), do NOT guess and do NOT act: return {"ask":"short question for the user","options":["choice 1","choice 2"]} and wait. Only ask when the decision genuinely belongs to the user; never ask about something visible on screen.
+Rules: use exact visible control names; never repeat a step that failed or showed no visible change; to open a website use browser.navigate with a full https:// url (or ctrl+l, keyboard.type url, enter); to open an app use app.open with the real app name (fix misheard names like OpenCHAT GPT -> ChatGPT); to send a prompt in a chat app, type the prompt with keyboard.type and then press enter; for WhatsApp messages or sharing a file/image ALWAYS use the whatsapp.send tool once with the contact name, message and/or file (for "the downloaded image" use file:"downloaded" or its full path) - never click through WhatsApp manually with cursor/keyboard; for shopping search the item, pick a product, add to cart, go to checkout, and leave payment/order buttons to the user confirmation gate. If the screen read shows nothing or no active window, do not give up on an opening step: app.open / app.focus / browser.navigate still works. WhatsApp's own screen controls are not exposed to screen.look, so whatsapp.send is verified by its result. If you are unsure, or the task needs a choice only the user can make (which result/product/account/option to pick, missing detail), do NOT guess and do NOT act: return {"ask":"short question for the user","options":["choice 1","choice 2"]} and wait. Only ask when the decision genuinely belongs to the user; never ask about something visible on screen.
 Task series: when the request is split into parts, do ONLY the current part shown below. As soon as the current part's result is visible on the screen, return {"done":true,...} with that visible evidence so the next part starts; do NOT start later parts and do NOT redo completed parts. If the current part continues from the previous part, operate on the current screen state instead of opening things again.
 Reply with ONE JSON object only:
 {"action":{"tool":"cursor.click","args":{"name":"..."}}}
 or {"ask":"which one should I pick?","options":["option A","option B"]}
 or {"done":true,"summary":"short result","evidence":"exact text currently visible on screen"}
-or {"fail":"short reason"}`;
+or {"fail":"short reason"}
+When whatsapp.send succeeds, return done with evidence copied from its result (e.g. the contact name or "sent ... on WhatsApp").`;
   const taskBlock = task
     ? [
         `\nThis is part ${task.index + 1} of ${task.total} in a task series. Do ONLY this part now: ${task.text}`,

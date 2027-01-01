@@ -2056,11 +2056,6 @@ export default function App() {
       const r = lastResearchRef.current;
       if (r) extra = { stats: r.stats, sources: r.sources };
     }
-    /* a stuck computer task attaches its current screen to the asking message */
-    const shotRun = runs.find(
-      (r) => r.tool === "computer.use" && r.data && typeof (r.data as { screenshot?: unknown }).screenshot === "string"
-    );
-    if (shotRun) extra = { ...extra, image: (shotRun.data as { screenshot: string }).screenshot };
 
     if (kind === "reply") {
       if (response.trim()) answer(response, emo);
@@ -2164,8 +2159,8 @@ export default function App() {
 
   /* a fast-bind confirmation: chat bubble + queued voice (joins the native
      queue — never cuts the in-flight answer), phase state untouched */
-  const quickReply = (text: string, image?: string) => {
-    pushMsg({ role: "ai", text, accent: STATE_COLORS.speaking.accent, ...(image ? { image } : {}) });
+  const quickReply = (text: string) => {
+    pushMsg({ role: "ai", text, accent: STATE_COLORS.speaking.accent });
     floatConversation(lastUserRef.current, text, "speaking");
     if (speakOn) {
       resetRecord(); /* don't mix own confirmation into the next user utterance */
@@ -2215,11 +2210,6 @@ export default function App() {
         choice?: string;
         task?: GoalTaskContext;
       }) => decideGoal(settings, ctx.goal, ctx.kind, ctx.obs, ctx.history, ctx.choice, ctx.task),
-      screenshot: async () => {
-        const r = await executeTool(toolByName("screen.look") as ToolDef, { image: true }, deps());
-        const d = (r.data ?? {}) as { imageDataUrl?: string };
-        return r.ok && typeof d.imageDataUrl === "string" ? d.imageDataUrl : undefined;
-      },
     };
   };
 
@@ -2236,13 +2226,13 @@ export default function App() {
       const opts = out.options.length
         ? " " + out.options.map((o, i) => `${String.fromCharCode(65 + i)}: ${o}`).join(", ") + "."
         : "";
-      quickReply(`${out.question}${opts}`, out.screenshot);
+      quickReply(`${out.question}${opts}`);
       return;
     }
     if ((out.status === "failed" || out.status === "stopped") && out.question) {
       /* keep the paused session so the user's guidance resumes this task */
       window.rookiDesktop?.notify({ text: out.question });
-      quickReply(out.question, out.screenshot);
+      quickReply(out.question);
       return;
     }
     goalRef.current = null;

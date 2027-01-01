@@ -19,9 +19,11 @@ function Fail($msg, $unsupported = $false) {
 Add-Type -TypeDefinition @"
 using System;
 using System.Text;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 public static class Native {
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
   [StructLayout(LayoutKind.Sequential)] public struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
   [StructLayout(LayoutKind.Sequential)] public struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
   [StructLayout(LayoutKind.Explicit)] public struct INPUTUNION { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
@@ -53,6 +55,63 @@ public static class Native {
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int idx);
   [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool attach);
+  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr SetFocus(IntPtr h);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
+  [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
+  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll", SetLastError = true)] public static extern bool OpenClipboard(IntPtr h);
+  [DllImport("user32.dll", SetLastError = true)] public static extern bool EmptyClipboard();
+  [DllImport("user32.dll", SetLastError = true)] public static extern IntPtr SetClipboardData(uint fmt, IntPtr h);
+  [DllImport("user32.dll")] public static extern bool CloseClipboard();
+  [DllImport("kernel32.dll")] public static extern IntPtr GlobalAlloc(uint flags, UIntPtr bytes);
+  [DllImport("kernel32.dll")] public static extern IntPtr GlobalLock(IntPtr h);
+  [DllImport("kernel32.dll")] public static extern bool GlobalUnlock(IntPtr h);
+  public static bool SetClipboardText(string text) {
+    try {
+      byte[] bytes = Encoding.Unicode.GetBytes(text + "\0");
+      IntPtr h = GlobalAlloc(0x0002, (UIntPtr)bytes.Length);
+      if (h == IntPtr.Zero) return false;
+      IntPtr p = GlobalLock(h);
+      Marshal.Copy(bytes, 0, p, bytes.Length);
+      GlobalUnlock(h);
+      if (!OpenClipboard(IntPtr.Zero)) return false;
+      EmptyClipboard();
+      IntPtr r = SetClipboardData(13, h);
+      CloseClipboard();
+      return r != IntPtr.Zero;
+    } catch { return false; }
+  }
+  public static bool SetClipboardFiles(string[] paths) {
+    try {
+      StringBuilder sb = new StringBuilder();
+      foreach (string path in paths) { sb.Append(path); sb.Append('\0'); }
+      sb.Append('\0');
+      byte[] chars = Encoding.Unicode.GetBytes(sb.ToString());
+      int size = 20 + chars.Length;
+      IntPtr h = GlobalAlloc(0x0002, (UIntPtr)size);
+      if (h == IntPtr.Zero) return false;
+      IntPtr p = GlobalLock(h);
+      byte[] buf = new byte[size];
+      BitConverter.GetBytes((int)20).CopyTo(buf, 0);
+      BitConverter.GetBytes((int)0).CopyTo(buf, 4);
+      BitConverter.GetBytes((int)0).CopyTo(buf, 8);
+      BitConverter.GetBytes(0).CopyTo(buf, 12);
+      BitConverter.GetBytes((int)1).CopyTo(buf, 16);
+      chars.CopyTo(buf, 20);
+      Marshal.Copy(buf, 0, p, size);
+      GlobalUnlock(h);
+      if (!OpenClipboard(IntPtr.Zero)) return false;
+      EmptyClipboard();
+      IntPtr r = SetClipboardData(15, h);
+      CloseClipboard();
+      return r != IntPtr.Zero;
+    } catch { return false; }
+  }
   public static void EnableDpiAwareness() {
     try { if (SetProcessDpiAwarenessContext(new IntPtr(-4))) return; } catch { }
     try { SetProcessDPIAware(); } catch { }
@@ -60,6 +119,25 @@ public static class Native {
   public static int[] Pos() { POINT p; GetCursorPos(out p); return new int[] { p.X, p.Y }; }
   public static int[] ScreenSize() { return new int[] { GetSystemMetrics(0), GetSystemMetrics(1) }; }
   public static string ForegroundTitle() { var sb = new StringBuilder(512); GetWindowText(GetForegroundWindow(), sb, 512); return sb.ToString(); }
+  public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  public static string[] ListWindows() {
+    var list = new List<string>();
+    EnumWindows((h, l) => {
+      try {
+        if (!IsWindowVisible(h)) return true;
+        var sb = new StringBuilder(512);
+        GetWindowText(h, sb, 512);
+        string title = sb.ToString();
+        if (title.Length == 0) return true;
+        uint pid; GetWindowThreadProcessId(h, out pid);
+        list.Add(h.ToInt64() + "|" + pid + "|" + title);
+      } catch { }
+      return true;
+    }, IntPtr.Zero);
+    return list.ToArray();
+  }
 }
 "@
 [Native]::EnableDpiAwareness()
@@ -461,10 +539,24 @@ function Get-FileEntry($f) {
   [ordered]@{ name = $f.Name; path = $f.FullName; kind = if ($f.PSIsContainer) { "folder" } else { "file" }; size = if ($f.PSIsContainer) { $null } else { $f.Length }; modified = $f.LastWriteTime.ToString("yyyy-MM-dd HH:mm") }
 }
 function Find-Apps($name) {
-  $match = $name -replace '\.exe$', ''
-  Get-Process -ErrorAction SilentlyContinue | Where-Object {
-    $_.MainWindowTitle -and ($_.ProcessName -like "*$match*" -or $_.MainWindowTitle -like "*$match*")
+  $match = ($name -replace '\.exe$', '').Trim()
+  if (-not $match) { return @() }
+  $procMap = @{}
+  try { Get-Process -ErrorAction SilentlyContinue | ForEach-Object { $procMap[[int]$_.Id] = $_ } } catch { }
+  $hits = @()
+  foreach ($s in [Native]::ListWindows()) {
+    $parts = $s -split '\|', 3
+    if ($parts.Count -lt 3) { continue }
+    $p = $procMap[[int]$parts[1]]
+    if (-not $p) { continue }
+    $title = $parts[2]
+    if ($p.ProcessName -like "*$match*" -or $title -like "*$match*") {
+      $hits += [pscustomobject]@{ ProcessName = $p.ProcessName; Id = $p.Id; MainWindowHandle = [IntPtr][int64]$parts[0]; MainWindowTitle = $title }
+    }
   }
+  return @($hits | Sort-Object `
+    @{ Expression = { if ($_.ProcessName -like "*$match*") { 0 } else { 1 } } }, `
+    @{ Expression = { if ($_.MainWindowTitle -match "^$([regex]::Escape($match))(\s|$)") { 0 } else { 1 } } })
 }
 
 # ---------- exact volume via Core Audio (IAudioEndpointVolume) ----------
@@ -524,6 +616,179 @@ function Get-PercentArg($a) {
   try { $n = [double]("$raw".Trim()) } catch { return $null }
   if ([double]::IsNaN($n) -or [double]::IsInfinity($n)) { return $null }
   return [Math]::Max(0, [Math]::Min(100, $n))
+}
+
+# ---------- window focus + screen OCR + WhatsApp ----------
+function Focus-Window([IntPtr]$h) {
+  if ($h -eq [IntPtr]::Zero) { return $false }
+  try {
+    if ([Native]::IsIconic($h)) { [void][Native]::ShowWindow($h, 9) }
+    if ([Native]::GetForegroundWindow() -eq $h) { return $true }
+    $fg = [Native]::GetForegroundWindow()
+    $fgPid = 0
+    $fgThread = if ($fg -ne [IntPtr]::Zero) { [Native]::GetWindowThreadProcessId($fg, [ref]$fgPid) } else { 0 }
+    $cur = [Native]::GetCurrentThreadId()
+    if ($fgThread -ne 0 -and $fgThread -ne $cur) { [void][Native]::AttachThreadInput($cur, $fgThread, $true) }
+    [void][Native]::BringWindowToTop($h)
+    [void][Native]::SetForegroundWindow($h)
+    [void][Native]::SetFocus($h)
+    if ($fgThread -ne 0 -and $fgThread -ne $cur) { [void][Native]::AttachThreadInput($cur, $fgThread, $false) }
+    Start-Sleep -Milliseconds 120
+    if ([Native]::GetForegroundWindow() -eq $h) { return $true }
+    # foreground lock: tap Alt then retry
+    [Native]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 40
+    [Native]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
+    [void][Native]::SetForegroundWindow($h)
+    Start-Sleep -Milliseconds 150
+    return ([Native]::GetForegroundWindow() -eq $h)
+  } catch { return $false }
+}
+function Get-WhatsAppWindow {
+  $hits = @(Find-Apps "WhatsApp" | Where-Object { $_.ProcessName -like 'WhatsApp*' -or $_.MainWindowTitle -match '^WhatsApp(\s|$)' })
+  if (-not $hits.Count) { return $null }
+  return $hits[0]
+}
+function Start-WhatsAppWindow {
+  $launched = $false
+  try {
+    $sa = @(Get-StartApps | Where-Object { "$($_.Name)" -match '^WhatsApp$' } | Select-Object -First 1)
+    if ($sa.Count -gt 0) { Start-Process "explorer.exe" ("shell:AppsFolder\" + $sa[0].AppID); $launched = $true }
+  } catch { }
+  if (-not $launched) {
+    try { Start-Process "explorer.exe" "shell:AppsFolder\5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App"; $launched = $true } catch { }
+  }
+  for ($i = 0; $i -lt 24; $i++) {
+    Start-Sleep -Milliseconds 500
+    $p = Get-WhatsAppWindow
+    if ($p) { return $p }
+  }
+  return $null
+}
+function Get-ScreenOcrLines {
+  try {
+    if (-not $script:HasDrawing) { return $null }
+    $sz = [Native]::ScreenSize(); $w = [int]$sz[0]; $h = [int]$sz[1]
+    if ($w -lt 10 -or $h -lt 10) { return $null }
+    $bmp = New-Object System.Drawing.Bitmap $w, $h
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    try { $g.CopyFromScreen(0, 0, 0, 0, $bmp.Size) } finally { $g.Dispose() }
+    $tmp = Join-Path $env:TEMP ("rooki-ocr-" + [Guid]::NewGuid().ToString("N") + ".png")
+    $bmp.Save($tmp, [System.Drawing.Imaging.ImageFormat]::Png)
+    $bmp.Dispose()
+    $ocr = Join-Path $PSScriptRoot "ocr.ps1"
+    $raw = & powershell.exe -NoProfile -Sta -ExecutionPolicy Bypass -File $ocr -Path $tmp 2>$null
+    Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue
+    $txt = (@($raw) -join "`n").Trim()
+    if (-not $txt) { return $null }
+    $lines = @($txt | ConvertFrom-Json)
+    if (-not $lines.Count) { return $null }
+    return $lines
+  } catch { return $null }
+}
+function Get-NormText([string]$s) {
+  return (("$s".ToLower() -replace '[^\p{L}\p{N}]+', ' ').Trim())
+}
+function Get-OcrRegionText($lines, [int]$x0, [int]$y0, [int]$x1, [int]$y1) {
+  $parts = @()
+  foreach ($l in @($lines)) {
+    if ($null -eq $l) { continue }
+    $cx = [int]$l.x + [int]([int]$l.w / 2); $cy = [int]$l.y + [int]([int]$l.h / 2)
+    if ($cx -ge $x0 -and $cx -le $x1 -and $cy -ge $y0 -and $cy -le $y1) { $parts += "$($l.text)" }
+  }
+  return ($parts -join " ")
+}
+function Get-EditDistance([string]$a, [string]$b) {
+  if ($a -eq $b) { return 0 }
+  if (-not $a) { return $b.Length }
+  if (-not $b) { return $a.Length }
+  $prev = New-Object int[] ($b.Length + 1)
+  $cur = New-Object int[] ($b.Length + 1)
+  for ($j = 0; $j -le $b.Length; $j++) { $prev[$j] = $j }
+  for ($i = 1; $i -le $a.Length; $i++) {
+    $cur[0] = $i
+    for ($j = 1; $j -le $b.Length; $j++) {
+      $cost = if ($a[$i - 1] -eq $b[$j - 1]) { 0 } else { 1 }
+      $cur[$j] = [Math]::Min([Math]::Min($cur[$j - 1] + 1, $prev[$j] + 1), $prev[$j - 1] + $cost)
+    }
+    $tmp = $prev; $prev = $cur; $cur = $tmp
+  }
+  return $prev[$b.Length]
+}
+function Test-OcrContact($lines, [string]$contact, [int]$x0, [int]$y0, [int]$x1, [int]$y1) {
+  $header = Get-NormText (Get-OcrRegionText $lines $x0 $y0 $x1 $y1)
+  if (-not $header) { return $false }
+  $need = Get-NormText $contact
+  if (-not $need) { return $true }
+  if ($header.Contains($need)) { return $true }
+  $htoks = @($header -split ' ' | Where-Object { $_ })
+  $ntoks = @($need -split ' ' | Where-Object { $_.Length -ge 2 })
+  if (-not $ntoks.Count) { return $true }
+  foreach ($t in $ntoks) {
+    $found = $false
+    foreach ($h in $htoks) {
+      if ($h -eq $t) { $found = $true; break }
+      if ($t.Length -ge 4 -and $h.Length -ge 4 -and (Get-EditDistance $t $h) -le 1) { $found = $true; break }
+    }
+    if (-not $found) { return $false }
+  }
+  return $true
+}
+function Invoke-WaClick([int]$x, [int]$y) {
+  [void][Native]::SetCursorPos($x, $y)
+  Start-Sleep -Milliseconds 60
+  [void](Invoke-MouseButton "left" 1)
+  Start-Sleep -Milliseconds 140
+}
+function Invoke-PasteText([string]$text) {
+  if (-not [Native]::SetClipboardText($text)) { return $false }
+  Start-Sleep -Milliseconds 80
+  [void](Send-KeyCombo "ctrl+v")
+  Start-Sleep -Milliseconds 140
+  return $true
+}
+function Resolve-WhatsAppFile($rawArg) {
+  $s = "$rawArg".Trim().Trim('"').Trim("'")
+  if (-not $s) { return $null }
+  $hasPath = ($s -match '[\\/]' -or $s -match '^[A-Za-z]:')
+  $looksNamed = ($s -match '\.[A-Za-z0-9]{2,5}$')
+  $generic = ($s -match '^(?i)(?:the\s+)?(?:image|photo|picture|file|it)$')
+  $isLatest = (-not $hasPath -and -not $looksNamed) -and ($generic -or $s -match '(?i)\b(?:latest|recent|newest|last|downloaded|shared)\b')
+  if ($isLatest) {
+    $exts = @('.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp')
+    $dirs = @((Join-Path $env:USERPROFILE 'Downloads'), (Join-Path $env:USERPROFILE 'Desktop'), (Join-Path $env:USERPROFILE 'Pictures'))
+    foreach ($freshOnly in @($true, $false)) {
+      foreach ($wantImg in @($true, $false)) {
+        $best = $null; $bestTime = [DateTime]::MinValue
+        foreach ($d in $dirs) {
+          if (-not (Test-Path -LiteralPath $d)) { continue }
+          try {
+            $files = Get-ChildItem -LiteralPath $d -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 0 -and (-not $freshOnly -or $_.LastWriteTime -gt (Get-Date).AddDays(-2)) }
+            foreach ($f in $files) {
+              if ($wantImg -and ($exts -notcontains $f.Extension.ToLower())) { continue }
+              if ($f.LastWriteTime -gt $bestTime) { $bestTime = $f.LastWriteTime; $best = $f }
+            }
+          } catch { }
+        }
+        if ($best) { return $best.FullName }
+      }
+    }
+    return $null
+  }
+  $p = Resolve-FullPath $s
+  if (-not $p -and $s -notmatch '^[A-Za-z]:' -and $s -notmatch '^[\\/]') {
+    try { $p = [IO.Path]::GetFullPath((Join-Path $Workspace $s)) } catch { $p = $null }
+  }
+  if ($p -and (Test-Path -LiteralPath $p -PathType Leaf)) { return [IO.Path]::GetFullPath($p) }
+  $leaf = Split-Path -Leaf $s
+  if ($leaf) {
+    foreach ($d in @((Join-Path $env:USERPROFILE 'Downloads'), (Join-Path $env:USERPROFILE 'Desktop'), (Join-Path $env:USERPROFILE 'Pictures'), $Workspace)) {
+      if (-not (Test-Path -LiteralPath $d)) { continue }
+      $hit = Get-ChildItem -LiteralPath $d -File -Filter $leaf -ErrorAction SilentlyContinue | Select-Object -First 1
+      if ($hit) { return $hit.FullName }
+    }
+  }
+  return $null
 }
 
 switch ($tool) {
@@ -695,8 +960,8 @@ switch ($tool) {
     $running = Find-Apps $target
     if ($running) {
       $h = $running[0].MainWindowHandle
-      if ($h -ne 0) { [Native]::ShowWindow($h, 9); [Native]::SetForegroundWindow($h) }
-      Out-J ([ordered]@{ ok = $true; data = [ordered]@{ action = "focused"; name = $running[0].ProcessName; id = $running[0].Id }; verified = $true })
+      $okFocus = if ($h -ne 0) { Focus-Window $h } else { $false }
+      Out-J ([ordered]@{ ok = $true; data = [ordered]@{ action = "focused"; name = $running[0].ProcessName; id = $running[0].Id }; verified = [bool]$okFocus })
     }
     $lnkDirs = @((Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs"), (Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"))
     $lnk = $null
@@ -711,13 +976,27 @@ switch ($tool) {
       Start-Process $lnk
       $proc = $null
       for ($i = 0; $i -lt 12 -and -not $proc; $i++) { Start-Sleep -Milliseconds 500; $proc = Find-Apps $target }
-      Out-J ([ordered]@{ ok = $true; data = [ordered]@{ action = "launched"; app = $target; running = [bool]$proc }; verified = [bool]$proc })
+      $okFocus = $false
+      if ($proc) { $okFocus = Focus-Window ([IntPtr]$proc[0].MainWindowHandle) }
+      Out-J ([ordered]@{ ok = $true; data = [ordered]@{ action = "launched"; app = $target; running = [bool]$proc }; verified = [bool]($proc -and $okFocus) })
+    }
+    $storeApp = $null
+    try { $storeApp = @(Get-StartApps | Where-Object { "$($_.Name)" -like "*$target*" } | Select-Object -First 1) } catch { $storeApp = @() }
+    if ($storeApp.Count -gt 0) {
+      Start-Process "explorer.exe" ("shell:AppsFolder\" + $storeApp[0].AppID)
+      $proc = $null
+      for ($i = 0; $i -lt 16 -and -not $proc; $i++) { Start-Sleep -Milliseconds 500; $proc = Find-Apps $target }
+      $okFocus = $false
+      if ($proc) { $okFocus = Focus-Window ([IntPtr]$proc[0].MainWindowHandle) }
+      Out-J ([ordered]@{ ok = $true; data = [ordered]@{ action = "launched"; app = $target; running = [bool]$proc }; verified = [bool]($proc -and $okFocus) })
     }
     try {
       Start-Process -FilePath $target -ErrorAction Stop
       $proc = $null
       for ($i = 0; $i -lt 12 -and -not $proc; $i++) { Start-Sleep -Milliseconds 500; $proc = Find-Apps $target }
-      Out-J ([ordered]@{ ok = $true; data = [ordered]@{ action = "launched"; app = $target; running = [bool]$proc }; verified = [bool]$proc })
+      $okFocus = $false
+      if ($proc) { $okFocus = Focus-Window ([IntPtr]$proc[0].MainWindowHandle) }
+      Out-J ([ordered]@{ ok = $true; data = [ordered]@{ action = "launched"; app = $target; running = [bool]$proc }; verified = [bool]($proc -and $okFocus) })
     } catch { Fail "no app named '$target' found on this system" $false }
   }
   "app.close" {
@@ -736,11 +1015,10 @@ switch ($tool) {
     $target = "$($args_.name)".Trim()
     $running = Find-Apps $target
     if (-not $running) { Fail "no running window matches '$target'" $false }
-    $h = $running[0].MainWindowHandle
-    if ($h -eq 0) { Fail "'$target' has no focusable window" $false }
-    [Native]::ShowWindow($h, 9)
-    [Native]::SetForegroundWindow($h)
-    Out-J ([ordered]@{ ok = $true; data = [ordered]@{ action = "focused"; name = $running[0].ProcessName; id = $running[0].Id }; verified = $true })
+    $h = [IntPtr]$running[0].MainWindowHandle
+    if ($h -eq [IntPtr]::Zero) { Fail "'$target' has no focusable window" $false }
+    $okFocus = Focus-Window $h
+    Out-J ([ordered]@{ ok = $true; data = [ordered]@{ action = "focused"; name = $running[0].ProcessName; id = $running[0].Id }; verified = [bool]$okFocus })
   }
   "files.desktop" {
     $p = Join-Path $env:USERPROFILE "Desktop"
@@ -1106,6 +1384,188 @@ switch ($tool) {
     $data = [ordered]@{ width = $w; height = $h; activeWindow = $active; elements = $els; hasImage = ($null -ne $img) }
     if ($null -ne $img) { $data.imageDataUrl = $img }
     Out-J ([ordered]@{ ok = $true; data = $data; verified = $true })
+  }
+  "whatsapp.send" {
+    $contact = "$(Arg-Value $args_ @('contact', 'name', 'to', 'chat', 'person'))".Trim().Trim('"').Trim("'")
+    if (-not $contact) { Fail "whatsapp.send needs a contact name" $false }
+    $msg = $null
+    foreach ($mk in @('message', 'text', 'caption', 'body')) {
+      $prop = $args_.PSObject.Properties[$mk]
+      if ($null -ne $prop -and $null -ne $prop.Value) { $msg = "$($prop.Value)"; break }
+    }
+    if ($null -ne $msg) { $msg = $msg.Trim() }
+    if (-not $msg) { $msg = $null }
+    $fileRaw = Arg-Value $args_ @('file', 'filePath', 'filepath', 'path', 'image', 'attachment', 'photo', 'document')
+    if ($fileRaw -is [System.Array]) { $fileRaw = @($fileRaw)[0] }
+    $file = $null
+    if ($null -ne $fileRaw -and "$fileRaw".Trim()) {
+      $file = Resolve-WhatsAppFile "$fileRaw"
+      if (-not $file) { Fail "file not found for WhatsApp share: $fileRaw" $false }
+    }
+    $wa = Get-WhatsAppWindow
+    $launchedNow = $false
+    if (-not $wa) { $wa = Start-WhatsAppWindow; $launchedNow = $true }
+    if (-not $wa) { Fail "WhatsApp is not installed or did not open" $false }
+    $h = [IntPtr]$wa.MainWindowHandle
+    $focused = Focus-Window $h
+    if (-not $focused) { Start-Sleep -Milliseconds 250; $focused = Focus-Window $h }
+    if (-not $focused) { Fail "could not bring WhatsApp to the foreground" $false }
+    Start-Sleep -Milliseconds $(if ($launchedNow) { 1800 } else { 450 })
+    $cr = New-Object Native+RECT
+    if (-not [Native]::GetClientRect($h, [ref]$cr)) { Fail "could not measure the WhatsApp window" $false }
+    $pt = New-Object Native+POINT
+    [void][Native]::ClientToScreen($h, [ref]$pt)
+    $cx = [int]$pt.X; $cy = [int]$pt.Y
+    $cw = [int]($cr.Right - $cr.Left); $ch = [int]($cr.Bottom - $cr.Top)
+    if ($cw -lt 480 -or $ch -lt 320) { Fail "WhatsApp window is too small to operate" $false }
+    $dpi = 96
+    try { $d = [Native]::GetDpiForWindow($h); if ($d -ge 72) { $dpi = [int]$d } } catch { }
+    $scale = $dpi / 96.0
+    $hx0 = [int]($cx + $cw * 0.36); $hx1 = [int]($cx + $cw - 1); $hy1 = [int]($cy + $ch * 0.125)
+
+    # open the contact via search -> first chat (verify the search box actually
+    # has focus before pressing Enter, so text can never go into the composer)
+    $ocrAvailable = $false
+    $searchX = [int]($cx + $cw * 0.19); $searchY = [int]($cy + $ch * 0.15)
+    $searchLeft = [int]($cx + $cw * 0.04); $searchRight = [int]($cx + $cw * 0.33)
+    $searchTop = [int]($cy + $ch * 0.08); $searchBottom = [int]($cy + $ch * 0.22)
+    $searchOk = $false
+    for ($try = 0; $try -lt 3 -and -not $searchOk; $try++) {
+      Invoke-WaClick $searchX $searchY
+      Start-Sleep -Milliseconds 350
+      [void](Send-KeyCombo "ctrl+a")
+      if (-not (Invoke-PasteText $contact)) { Fail "could not copy the contact name to the clipboard" $false }
+      Start-Sleep -Milliseconds 700
+      $sr = Get-ScreenOcrLines
+      if ($null -ne $sr) {
+        $ocrAvailable = $true
+        $searchText = Get-NormText (Get-OcrRegionText $sr $searchLeft $searchTop $searchRight $searchBottom)
+        if ($searchText -match 'search or start|stronger|start a new chat') { $searchOk = $false }
+        else { $searchOk = $true }
+      } else {
+        $searchOk = $true
+      }
+    }
+    if (-not $searchOk) { Fail "could not focus the WhatsApp search box for '$contact'" $false }
+    [void](Send-KeyCombo "enter")
+    Start-Sleep -Milliseconds 1300
+
+    $lines = Get-ScreenOcrLines
+    $ocrAvailable = ($ocrAvailable -or ($null -ne $lines))
+    $header = ""
+    $headerOk = $null
+    if ($ocrAvailable) {
+      $header = (Get-OcrRegionText $lines $hx0 $cy $hx1 $hy1).Trim()
+      $headerOk = if ($header) { Test-OcrContact $lines $contact $hx0 $cy $hx1 $hy1 } else { $false }
+    }
+    if ($headerOk -eq $false) {
+      $shown = Get-NormText $header
+      if (-not $shown) { $shown = "no visible chat header" }
+      Fail "WhatsApp chat for '$contact' did not open (header shows: $shown; foreground: $([Native]::ForegroundTitle()))" $false
+    }
+
+    if (-not $msg -and -not $file) {
+      Out-J ([ordered]@{
+        ok = $true; verified = ($headerOk -eq $true)
+        summary = "opened chat with $contact on WhatsApp"
+        data = [ordered]@{ action = "opened"; contact = $contact; header = $header; verified = ($headerOk -eq $true) }
+      })
+    }
+
+    if ($file) {
+      if (-not [Native]::SetClipboardFiles(@($file))) { Fail "could not put the file on the clipboard" $false }
+      Invoke-WaClick ([int]($cx + $cw * 0.55)) ([int]($cy + $ch * 0.956))
+      Start-Sleep -Milliseconds 180
+      [void](Send-KeyCombo "ctrl+v")
+      Start-Sleep -Milliseconds 1900
+      $preview = $false
+      $lines = Get-ScreenOcrLines
+      if ($null -ne $lines) {
+        $ocrAvailable = $true
+        $capText = Get-OcrRegionText $lines ([int]($cx + $cw * 0.36)) ([int]($cy + $ch * 0.72)) $hx1 ([int]($cy + $ch * 0.90))
+        $preview = ($capText -match '(?i)caption')
+        if (-not $preview) {
+          Start-Sleep -Milliseconds 600
+          [void](Send-KeyCombo "ctrl+v")
+          Start-Sleep -Milliseconds 1700
+          $lines = Get-ScreenOcrLines
+          if ($null -ne $lines) {
+            $capText = Get-OcrRegionText $lines ([int]($cx + $cw * 0.36)) ([int]($cy + $ch * 0.72)) $hx1 ([int]($cy + $ch * 0.90))
+            $preview = ($capText -match '(?i)caption')
+          }
+        }
+        if (-not $preview) { Fail "WhatsApp did not show an attachment preview for '$([IO.Path]::GetFileName($file))'" $false }
+      }
+      if ($msg) {
+        Invoke-WaClick ([int]($cx + $cw * 0.62)) ([int]($cy + $ch * 0.833))
+        Start-Sleep -Milliseconds 180
+        if (-not (Invoke-PasteText $msg)) { Fail "could not copy the caption to the clipboard" $false }
+        Start-Sleep -Milliseconds 220
+      }
+      $sendX = [int]($cx + $cw - 38 * $scale)
+      $sendY = [int]($cy + $ch - 51 * $scale)
+      Invoke-WaClick $sendX $sendY
+      Start-Sleep -Milliseconds 2000
+      $lines2 = Get-ScreenOcrLines
+      $verified = $ocrAvailable
+      if ($null -ne $lines2) {
+        $capAfter = Get-OcrRegionText $lines2 ([int]($cx + $cw * 0.36)) ([int]($cy + $ch * 0.72)) $hx1 ([int]($cy + $ch * 0.90))
+        $composerAfter = Get-OcrRegionText $lines2 ([int]($cx + $cw * 0.36)) ([int]($cy + $ch * 0.88)) $hx1 ([int]($cy + $ch - 1))
+        $stillPreview = ($capAfter -match '(?i)caption') -and ($composerAfter -notmatch '(?i)message')
+        if ($stillPreview) {
+          Invoke-WaClick $sendX $sendY
+          Start-Sleep -Milliseconds 1500
+          $lines2 = Get-ScreenOcrLines
+          if ($null -ne $lines2) {
+            $capAfter = Get-OcrRegionText $lines2 ([int]($cx + $cw * 0.36)) ([int]($cy + $ch * 0.72)) $hx1 ([int]($cy + $ch * 0.90))
+            $composerAfter = Get-OcrRegionText $lines2 ([int]($cx + $cw * 0.36)) ([int]($cy + $ch * 0.88)) $hx1 ([int]($cy + $ch - 1))
+            $stillPreview = ($capAfter -match '(?i)caption') -and ($composerAfter -notmatch '(?i)message')
+          }
+        }
+        if ($null -ne $lines2 -and $stillPreview) { Fail "WhatsApp attachment could not be sent" $false }
+        if ($null -ne $lines2) {
+          $hdrOk2 = Test-OcrContact $lines2 $contact $hx0 $cy $hx1 $hy1
+          if (-not $hdrOk2) { Fail "WhatsApp chat changed before the file could be verified" $false }
+        }
+      }
+      $leaf = [IO.Path]::GetFileName($file)
+      $summary = "shared $leaf with $contact on WhatsApp" + $(if ($msg) { " with message: $msg" } else { "" })
+      Out-J ([ordered]@{
+        ok = $true; verified = $verified; summary = $summary
+        data = [ordered]@{ action = "shared"; contact = $contact; file = $file; message = $msg; header = $header; verified = $verified }
+      })
+    }
+
+    Invoke-WaClick ([int]($cx + $cw * 0.55)) ([int]($cy + $ch * 0.956))
+    Start-Sleep -Milliseconds 180
+    if (-not (Invoke-PasteText $msg)) { Fail "could not copy the message to the clipboard" $false }
+    Start-Sleep -Milliseconds 250
+    [void](Send-KeyCombo "enter")
+    Start-Sleep -Milliseconds 1000
+    $lines = Get-ScreenOcrLines
+    $verified = $ocrAvailable
+    if ($null -ne $lines) {
+      $composerText = (Get-OcrRegionText $lines ([int]($cx + $cw * 0.36)) ([int]($cy + $ch * 0.90)) $hx1 ([int]($cy + $ch - 1))).Trim()
+      $skipWords = @('message', 'caption', 'type', 'send', 'text')
+      $sampleToks = @((Get-NormText $msg) -split ' ' | Where-Object { $_.Length -ge 3 -and ($skipWords -notcontains $_) } | Select-Object -First 4)
+      $sample = $sampleToks -join ' '
+      $stillThere = ($sample -and (Get-NormText $composerText).Contains($sample))
+      if ($stillThere) {
+        [void](Send-KeyCombo "enter")
+        Start-Sleep -Milliseconds 900
+        $lines = Get-ScreenOcrLines
+        if ($null -ne $lines) {
+          $composerText = (Get-OcrRegionText $lines ([int]($cx + $cw * 0.36)) ([int]($cy + $ch * 0.90)) $hx1 ([int]($cy + $ch - 1))).Trim()
+          $stillThere = ($sample -and (Get-NormText $composerText).Contains($sample))
+        }
+      }
+      if ($stillThere) { Fail "WhatsApp message did not send (text is still in the composer)" $false }
+    }
+    $summary = "sent message to $contact on WhatsApp: $msg"
+    Out-J ([ordered]@{
+      ok = $true; verified = $verified; summary = $summary
+      data = [ordered]@{ action = "sent"; contact = $contact; message = $msg; header = $header; verified = $verified }
+    })
   }
   default { Fail "unknown tool: $tool" $false }
 }
