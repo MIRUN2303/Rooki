@@ -152,6 +152,7 @@ import {
   clearGoalState,
   isTaskAnswer,
   initGoalSeries,
+  cancelActiveGoal,
   type GoalSession,
   type GoalTaskContext,
   type GoalKind,
@@ -334,6 +335,8 @@ export default function App() {
   const bounceLockRef = useRef(false);
   const busyRef = useRef(false);
   const transcribingRef = useRef(false);
+  const lastVoiceAtRef = useRef(0);
+  const stopTaskRef = useRef<() => void>(() => {});
   const sttPendingRef = useRef(false);
   const asrRef = useRef(0);
   const timersRef = useRef<number[]>([]);
@@ -1123,11 +1126,17 @@ export default function App() {
   /* ---------------- voice handling (always-on) ---------------- */
 
   /* one cap timer per utterance; stale caps from earlier turns are cleared */
-  const armCap = (delay = 15000) => {
+  const armCap = (delay = 20000) => {
     clearCap();
     capTimerRef.current = window.setTimeout(() => {
       capTimerRef.current = null;
-      if (phaseRef.current === "listening" && micOnRef.current) void transcribeUtterance();
+      if (phaseRef.current !== "listening" || !micOnRef.current) return;
+      /* never cut the user off mid-sentence: the cap only catches a stuck listener */
+      if (isSpeaking() || audio.level > 0.12 || Date.now() - lastVoiceAtRef.current < 2600) {
+        armCap(1500);
+        return;
+      }
+      void transcribeUtterance();
     }, delay);
   };
 
@@ -1353,7 +1362,8 @@ export default function App() {
     }
   };
 
-  /* utterance segmentation: end after ~1.2s of silence following speech */
+  /* utterance segmentation: end after a real pause (~2.6s) following speech,
+     long enough to survive natural mid-sentence pauses */
   useEffect(() => {
     if (phase !== "listening" && phase !== "researching") return;
     let speechSince = 0;
@@ -1368,8 +1378,9 @@ export default function App() {
         silentSinceRef.current = 0;
         return;
       }
-      const SPEECH_START = 0.15; // ponytail: raised from 0.07 — noise was self-triggering
+      const SPEECH_START = 0.15; // ponytail: raised from 0.07 - noise was self-triggering
       const MIN_SPEECH_MS = 350; // ignore sub-second blips
+      if (audio.level > 0.1) lastVoiceAtRef.current = Date.now();
       if (audio.level > SPEECH_START) {
         silenceSince = 0;
         silentSinceRef.current = 0;
@@ -1383,7 +1394,7 @@ export default function App() {
         if (speechSince) {
           if (Date.now() - speechSince < MIN_SPEECH_MS) return;
           silenceSince = silenceSince || Date.now();
-          if (Date.now() - silenceSince > 1200) {
+          if (Date.now() - silenceSince > 2600) {
             speechSince = 0;
             silenceSince = 0;
             transcribeUtterance();
@@ -1689,6 +1700,7 @@ export default function App() {
   const stopAll = (lang: Lang, reply?: string) => {
     clearTimers();
     clearCap();
+    cancelActiveGoal();
     cancelSpeech();
     sttPendingRef.current = false;
     turnSeqRef.current++;
@@ -1698,8 +1710,27 @@ export default function App() {
     pendingRef.current = []; /* "stop" drops deferred work too */
     setResearchActive(false);
     setPhaseBoth("idle");
+    if (reply === "") return; /* silent stop from the stop button */
     answer(reply ?? (lang === "zh" ? "好，停下来了。" : "Okay, stopping."));
   };
+
+  const stopRunningTask = () => {
+    if (goalRef.current) {
+      cancelGoal(goalRef.current);
+      goalRef.current = null;
+    }
+    stopInteraction();
+    window.dispatchEvent(new CustomEvent("rooki-media", { detail: { action: "pause" } }));
+    stopAll(langRef.current, "");
+  };
+  stopTaskRef.current = stopRunningTask;
+
+  useEffect(() => {
+    const off = window.rookiDesktop?.onStopTask?.(() => stopTaskRef.current());
+    return () => {
+      off?.();
+    };
+  }, []);
 
   const doChat = async (raw: string, lang: Lang) => {
     if (!anyProviderConfigured(settings)) {
@@ -2884,6 +2915,18 @@ export default function App() {
             <path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
           </svg>
         </button>
+        {(phase === "thinking" || phase === "researching" || phase === "speaking") && (
+          <button
+            className="icon-btn stop-task"
+            onClick={() => stopTaskRef.current()}
+            title="stop task"
+            aria-label="stop task"
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+              <rect x="4" y="4" width="8" height="8" rx="1.6" fill="currentColor" />
+            </svg>
+          </button>
+        )}
         {window.rookiDesktop && (
           <>
             <button

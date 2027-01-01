@@ -729,6 +729,10 @@ ipcMain.on("rooki:floating:restore", () => setMode("full"));
 ipcMain.on("rooki:floating:maximize", () => maximizeMain());
 ipcMain.on("rooki:floating:menu", () => openFloaterMenu());
 ipcMain.on("rooki:floating:expand", (_e, open) => setFloaterExpanded(!!open));
+ipcMain.on("rooki:floating:stop", () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send("rooki:stop-task");
+});
 
 // ---------------------------------------------------------------------------
 // IPC handlers - Web Speech API (no Kokoro)

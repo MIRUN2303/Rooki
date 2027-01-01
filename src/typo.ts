@@ -75,9 +75,13 @@ export function memoryVocabulary(): string[] {
 }
 
 export function correctSpelling(raw: string, extraVocab: string[] = []): string {
-  const input = String(raw ?? "");
-  if (!input.trim()) return input;
-  if (/[\u4e00-\u9fa5]/.test(input)) return input;
+  const rawInput = String(raw ?? "");
+  if (!rawInput.trim()) return rawInput;
+  if (/[\u4e00-\u9fa5]/.test(rawInput)) return rawInput;
+  /* STT splits/merges app names: "OpenCHAT GPT" / "chat gpt" -> ChatGPT */
+  const input = rawInput
+    .replace(/\bopen\s*chat\s*gpt\b/gi, "Open ChatGPT")
+    .replace(/\bchat\s*gpt\b/gi, "ChatGPT");
 
   const vocab = new Set<string>(COMMON_WORDS);
   for (const w of memoryVocabulary()) vocab.add(w);

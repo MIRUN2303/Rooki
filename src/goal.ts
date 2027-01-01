@@ -72,6 +72,8 @@ export interface GoalSession {
   asked?: GoalQuestion | null;
   cancelled: boolean;
   series?: GoalSeries;
+  /* internal: lets a stop request interrupt an in-flight await */
+  cancelWaiters?: Set<() => void>;
 }
 
 export type GoalDecision =
@@ -103,9 +105,22 @@ export type GoalOutcome =
   | { status: "failed"; summary: string; steps: number }
   | { status: "stopped"; summary: string; steps: number };
 
+const activeGoals = new Set<GoalSession>();
+
 export function cancelGoal(session: GoalSession): void {
   session.cancelled = true;
   session.pending = null;
+  session.cancelWaiters?.forEach((wake) => wake());
+}
+
+/* stop button: cancel every goal currently executing (App fast path or computer.use) */
+export function cancelActiveGoal(): boolean {
+  let any = false;
+  for (const s of activeGoals) {
+    cancelGoal(s);
+    any = true;
+  }
+  return any;
 }
 
 /* ---- remembered task state: lets a follow-up turn continue the same task ---- */
@@ -263,7 +278,7 @@ export function goalStateContext(): string {
 }
 
 const ACTION_VERB =
-  "(?:then\\s+)?(?:open|launch|start|close|type|press|click|go|navigate|search|play|watch|write|save|copy|paste|select|scroll|download|upload|send|create|delete|remove|turn|set|wait|drag|fill|choose|pick|add|visit|enter|login|log|check|find|show|locate|book|order|call|message|email|take|move|run|use|make|put)";
+  "(?:then\\s+)?(?:open|launch|start|close|type|press|click|go|navigate|search|play|watch|write|save|copy|paste|select|scroll|download|upload|send|create|delete|remove|turn|set|wait|drag|fill|choose|pick|add|visit|enter|login|log|check|find|show|locate|book|order|call|message|email|take|move|run|use|make|put|prompt|ask|tell)";
 
 /* A series of tasks given in one request ("open chrome and go to youtube,
    then search X") split into ordered, separately verified steps. */
@@ -326,7 +341,7 @@ export function tasksLinked(previous: string, next: string): boolean {
   if (TASK_LINK.test(n)) return true;
   /* a follow-up action on the app/page the previous part just opened */
   if (
-    /^(?:go\s+to|navigate|visit|search|type|press|click|scroll|play|select|choose|fill|enter|pick|add|watch|find)\b/i.test(n) &&
+    /^(?:go\s+to|navigate|visit|search|type|press|click|scroll|play|select|choose|fill|enter|pick|add|watch|find|prompt|ask|tell)\b/i.test(n) &&
     /^(?:open|launch|start|focus|go\s+to|navigate|visit|browser\s*\.\s*navigate)\b/i.test(p)
   ) {
     return true;
@@ -494,11 +509,40 @@ function historyText(history: GoalStep[]): string {
 
 /* -------- iterative observe -> decide -> guard -> act -> verify loop -------- */
 
+const GOAL_CANCELLED = Symbol("goal-cancelled");
+
 export async function runGoal(
   session: GoalSession,
   io: GoalIO,
   opts: { confirmPending?: boolean; answer?: string } = {}
 ): Promise<GoalOutcome> {
+  const waits = new Set<() => void>();
+  session.cancelWaiters = waits;
+  activeGoals.add(session);
+  let wake!: () => void;
+  const cancelSignal = new Promise<typeof GOAL_CANCELLED>((resolve) => {
+    wake = () => resolve(GOAL_CANCELLED);
+    waits.add(wake);
+  });
+  if (session.cancelled) wake();
+  try {
+    return await runGoalLoop(session, io, opts, cancelSignal);
+  } finally {
+    activeGoals.delete(session);
+    waits.clear();
+    if (session.cancelWaiters === waits) delete session.cancelWaiters;
+  }
+}
+
+async function runGoalLoop(
+  session: GoalSession,
+  io: GoalIO,
+  opts: { confirmPending?: boolean; answer?: string },
+  cancelSignal: Promise<typeof GOAL_CANCELLED>
+): Promise<GoalOutcome> {
+  const raceCancel = <T>(p: Promise<T>): Promise<T | typeof GOAL_CANCELLED> =>
+    Promise.race([p, cancelSignal]);
+  const stopped = (): GoalOutcome => ({ status: "cancelled", summary: "Stopped.", steps: session.history.length });
   const maxSteps = Math.max(1, io.maxSteps ?? DEFAULT_GOAL_MAX_STEPS);
   const emit = (t: string) => io.onEvent?.(t);
 
@@ -541,6 +585,7 @@ export async function runGoal(
      decision - bounded so a broken model can never loop forever */
   let decideRetries = 0;
   let stagnant = 0;
+  let emptyObs = 0;
   const series = session.series;
   let taskStart = series?.taskStart ?? 0;
   const actionCount = () => session.history.filter((s) => s.tool !== "__done_claim__").length;
@@ -565,22 +610,42 @@ export async function runGoal(
         return taskFailed(`did not finish after ${taskSteps} steps, so I stopped instead of looping`);
       }
     }
-    const obs = await io.observe();
-    if (!obs.activeWindow && !obs.text && !obs.elements.length) {
-      return { status: "failed", summary: "I can't read the screen right now.", steps: session.history.length };
+    let obsR = await raceCancel(io.observe());
+    if (obsR === GOAL_CANCELLED) return stopped();
+    let obs = obsR;
+    /* an empty read can be a transient screen/UIA hiccup - retry before giving up */
+    for (let tries = 0; !obs.activeWindow && !obs.text && !obs.elements.length && tries < 2; tries++) {
+      await new Promise((res) => setTimeout(res, 500));
+      if (session.cancelled) return stopped();
+      obsR = await raceCancel(io.observe());
+      if (obsR === GOAL_CANCELLED) return stopped();
+      obs = obsR;
     }
-    if (session.cancelled) return { status: "cancelled", summary: "Stopped.", steps: session.history.length };
+    if (obs.activeWindow || obs.text || obs.elements.length) {
+      emptyObs = 0;
+    } else {
+      /* a blind screen can still start the task (app.open / browser.navigate) */
+      if (emptyObs >= 1) {
+        return { status: "failed", summary: "I can't read the screen right now.", steps: session.history.length };
+      }
+      emptyObs++;
+    }
+    if (session.cancelled) return stopped();
 
-    const decision = await io.decide({
-      goal: cur,
-      kind: session.kind,
-      obs,
-      history: taskHistory,
-      choice,
-      task: series ? seriesTaskContext(series) : undefined,
-    });
+    const decideR = await raceCancel(
+      io.decide({
+        goal: cur,
+        kind: session.kind,
+        obs,
+        history: taskHistory,
+        choice,
+        task: series ? seriesTaskContext(series) : undefined,
+      })
+    );
+    if (decideR === GOAL_CANCELLED) return stopped();
+    const decision = decideR;
     choice = undefined; /* only the first decision after the answer sees it */
-    if (session.cancelled) return { status: "cancelled", summary: "Stopped.", steps: session.history.length };
+    if (session.cancelled) return stopped();
 
     if (decision.type === "ask") {
       const repeated = answeredQuestions.some((q) => questionsEquivalent(q, decision.question));
@@ -687,8 +752,12 @@ export async function runGoal(
     }
 
     const beforeSig = observationSignature(obs);
-    const res = await io.act(decision.action);
-    const after = await io.observe();
+    const actR = await raceCancel(io.act(decision.action));
+    if (actR === GOAL_CANCELLED) return stopped();
+    const res = actR;
+    const afterR = await raceCancel(io.observe());
+    if (afterR === GOAL_CANCELLED) return stopped();
+    const after = afterR;
     session.history.push({
       tool: decision.action.tool,
       args: decision.action.args,
@@ -696,7 +765,7 @@ export async function runGoal(
       note: String(res.summary ?? res.error ?? "").slice(0, 220),
       seen: beforeSig !== observationSignature(after),
     });
-    if (session.cancelled) return { status: "cancelled", summary: "Stopped.", steps: session.history.length };
+    if (session.cancelled) return stopped();
   }
 
   if (series) {
@@ -760,7 +829,7 @@ Tools:
 - cursor.scroll {direction:"up"|"down", amount:1-10}
 - keyboard.type {text}
 - keyboard.press {key} (enter, tab, esc, ctrl+l, ctrl+a, ...)
-Rules: use exact visible control names; never repeat a step that failed or showed no visible change; to open a website use browser.navigate with a full https:// url (or ctrl+l, keyboard.type url, enter); for shopping search the item, pick a product, add to cart, go to checkout, and leave payment/order buttons to the user confirmation gate. If you are unsure, or the task needs a choice only the user can make (which result/product/account/option to pick, missing detail), do NOT guess and do NOT act: return {"ask":"short question for the user","options":["choice 1","choice 2"]} and wait. Only ask when the decision genuinely belongs to the user; never ask about something visible on screen.
+Rules: use exact visible control names; never repeat a step that failed or showed no visible change; to open a website use browser.navigate with a full https:// url (or ctrl+l, keyboard.type url, enter); to open an app use app.open with the real app name (fix misheard names like OpenCHAT GPT -> ChatGPT); to send a prompt in a chat app, type the prompt with keyboard.type and then press enter; for shopping search the item, pick a product, add to cart, go to checkout, and leave payment/order buttons to the user confirmation gate. If the screen read shows nothing or no active window, do not give up on an opening step: app.open / app.focus / browser.navigate still works. If you are unsure, or the task needs a choice only the user can make (which result/product/account/option to pick, missing detail), do NOT guess and do NOT act: return {"ask":"short question for the user","options":["choice 1","choice 2"]} and wait. Only ask when the decision genuinely belongs to the user; never ask about something visible on screen.
 Task series: when the request is split into parts, do ONLY the current part shown below. As soon as the current part's result is visible on the screen, return {"done":true,...} with that visible evidence so the next part starts; do NOT start later parts and do NOT redo completed parts. If the current part continues from the previous part, operate on the current screen state instead of opening things again.
 Reply with ONE JSON object only:
 {"action":{"tool":"cursor.click","args":{"name":"..."}}}
@@ -783,7 +852,8 @@ or {"fail":"short reason"}`;
         .filter(Boolean)
         .join("\n")
     : "";
-  const user = `Goal: ${goal}\nGoal kind: ${kind}${taskBlock}${choice ? `\nThe user answered: ${choice}` : ""}\n\nCurrent screen:\n${formatObservation(obs)}\n\nPrevious steps:\n${historyText(history)}\n\nNext JSON:`;
+  const screenBlind = !obs.activeWindow && !obs.text && !obs.elements.length;
+  const user = `Goal: ${goal}\nGoal kind: ${kind}${taskBlock}${choice ? `\nThe user answered: ${choice}` : ""}\n\nCurrent screen:\n${screenBlind ? "screen read unavailable - if the task starts by opening or focusing an app/site, issue that action now." : formatObservation(obs)}\n\nPrevious steps:\n${historyText(history)}\n\nNext JSON:`;
   const raw = await llmJson<RawDecision>(settings, sys, user, {
     purpose: "goal",
     maxTokens: 260,

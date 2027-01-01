@@ -49,6 +49,7 @@ contextBridge.exposeInMainWorld("rookiFloat", {
   restore: () => ipcRenderer.send("rooki:floating:restore"),
   maximize: () => ipcRenderer.send("rooki:floating:maximize"),
   menu: () => ipcRenderer.send("rooki:floating:menu"),
+  stop: () => ipcRenderer.send("rooki:floating:stop"),
   expand: (open) => ipcRenderer.send("rooki:floating:expand", !!open),
   onExpand: (cb) => {
     const listener = (_e, open) => cb(open);

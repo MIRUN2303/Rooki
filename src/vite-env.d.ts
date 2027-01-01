@@ -56,6 +56,7 @@ interface RookiDesktopBridge {
   notify: (data: { text: string }) => void;
   setFloatingState: (state: string) => void;
   floatingAudio?: (level: number) => void;
+  onStopTask?: (callback: () => void) => () => void;
   windowMode: (mode: "full" | "minimized") => void;
   toggleMaximize: () => void;
   maximizeWindow: () => void;

@@ -50,6 +50,12 @@ contextBridge.exposeInMainWorld("rookiDesktop", {
   floatingAudio: (level) =>
     ipcRenderer.send("rooki:audio", level),
 
+  onStopTask: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on("rooki:stop-task", listener);
+    return () => ipcRenderer.removeListener("rooki:stop-task", listener);
+  },
+
   windowMode: (mode) =>
     ipcRenderer.send("rooki:window:mode", mode),
 

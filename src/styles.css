@@ -580,6 +580,17 @@ canvas {
   text-decoration-thickness: 1.5px;
 }
 
+.icon-btn.stop-task {
+  color: #fb7185;
+  background: rgba(251, 113, 133, 0.12);
+  box-shadow: 0 0 0 1px rgba(251, 113, 133, 0.35);
+}
+.icon-btn.stop-task:hover {
+  color: #fecdd3;
+  background: rgba(251, 113, 133, 0.24);
+  box-shadow: 0 0 0 1px rgba(251, 113, 133, 0.55), 0 6px 16px -8px rgba(251, 113, 133, 0.8);
+}
+
 /* ============================================================
    Panels — header + content
    ============================================================ */

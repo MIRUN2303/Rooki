@@ -1428,4 +1428,47 @@ assert(
   "place phrase with trailing region still yields the place-name chunk"
 );
 
+/* ---- open-chatgpt task parsing + goal cancellation / empty screen retry ---- */
+assert(
+  typo.correctSpelling("OpenCHAT GPT and prompt it to create a Tamil NATLA") ===
+    "Open ChatGPT and prompt it to create a Tamil NATLA",
+  "STT-split ChatGPT app name is normalized"
+);
+const chatGptParts = gl.splitTaskSeries("Open ChatGPT and prompt it to create a Tamil NATLA");
+assert(
+  chatGptParts.length === 2 && chatGptParts[0] === "Open ChatGPT" && /^prompt it/.test(chatGptParts[1]),
+  "open ChatGPT then prompt it splits into ordered parts"
+);
+assert(gl.tasksLinked(chatGptParts[0], chatGptParts[1]), "prompt step is linked to the opened ChatGPT window");
+
+const retryObs = { activeWindow: "ChatGPT", text: "Message", elements: [{ name: "Message", type: "Edit", x: 5, y: 5 }] };
+let obsCalls = 0;
+const retryGoalRes = await gl.runGoal(
+  { goal: "open chatgpt", kind: "computer" as const, history: [], pending: null, cancelled: false },
+  {
+    observe: async () => (++obsCalls < 3 ? { activeWindow: "", text: "", elements: [] } : retryObs),
+    act: async () => ({ ok: true }),
+    decide: async () => ({ type: "done", summary: "open", evidence: "Message" }),
+  }
+);
+assert(retryGoalRes.status === "done" && obsCalls >= 3, "transient empty screen read is retried instead of failing immediately");
+
+let releaseDecision: (v: { type: "done"; summary: string; evidence: string }) => void = () => {};
+const blockedDecision = new Promise<{ type: "done"; summary: string; evidence: string }>((res) => {
+  releaseDecision = res;
+});
+const cancelGoalPromise = gl.runGoal(
+  { goal: "long step", kind: "computer" as const, history: [], pending: null, cancelled: false },
+  {
+    observe: async () => retryObs,
+    act: async () => ({ ok: true }),
+    decide: () => blockedDecision,
+  }
+);
+await new Promise((res) => setTimeout(res, 20));
+assert(gl.cancelActiveGoal(), "cancelActiveGoal finds the running goal");
+const cancelGoalRes = await cancelGoalPromise;
+releaseDecision({ type: "done", summary: "late", evidence: "Message" });
+assert(cancelGoalRes.status === "cancelled", "cancelActiveGoal interrupts an in-flight goal await");
+
 console.log("selfcheck OK");

@@ -156,12 +156,15 @@ function Get-UiElements([int]$max = 240) {
   } catch { }
   $visited = 0
   $isFgRoot = ($fgHandle -ne [IntPtr]::Zero)
+  # bound the UIA walk: heavy Chromium/Electron trees can stall a whole read past the bridge timeout
+  $budget = [Diagnostics.Stopwatch]::StartNew()
   foreach ($start in $roots) {
-    if ($out.Count -ge $max) { break }
+    if ($out.Count -ge $max -or $budget.ElapsedMilliseconds -gt 3500) { break }
     $queue = New-Object System.Collections.Queue
     $queue.Enqueue($start)
     $rootVisited = 0
     while ($queue.Count -gt 0 -and $rootVisited -lt 1100 -and $visited -lt 3200 -and $out.Count -lt $max) {
+      if (($visited -band 31) -eq 0 -and $budget.ElapsedMilliseconds -gt 3500) { break }
       $node = $queue.Dequeue(); $rootVisited++; $visited++
       try {
         $cur = $node.Current
@@ -459,7 +462,9 @@ function Get-FileEntry($f) {
 }
 function Find-Apps($name) {
   $match = $name -replace '\.exe$', ''
-  Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -and $_.ProcessName -like "*$match*" }
+  Get-Process -ErrorAction SilentlyContinue | Where-Object {
+    $_.MainWindowTitle -and ($_.ProcessName -like "*$match*" -or $_.MainWindowTitle -like "*$match*")
+  }
 }
 
 # ---------- exact volume via Core Audio (IAudioEndpointVolume) ----------
@@ -704,14 +709,14 @@ switch ($tool) {
     }
     if ($lnk) {
       Start-Process $lnk
-      Start-Sleep -Seconds 2
-      $proc = Find-Apps $target
+      $proc = $null
+      for ($i = 0; $i -lt 12 -and -not $proc; $i++) { Start-Sleep -Milliseconds 500; $proc = Find-Apps $target }
       Out-J ([ordered]@{ ok = $true; data = [ordered]@{ action = "launched"; app = $target; running = [bool]$proc }; verified = [bool]$proc })
     }
     try {
       Start-Process -FilePath $target -ErrorAction Stop
-      Start-Sleep -Seconds 2
-      $proc = Find-Apps $target
+      $proc = $null
+      for ($i = 0; $i -lt 12 -and -not $proc; $i++) { Start-Sleep -Milliseconds 500; $proc = Find-Apps $target }
       Out-J ([ordered]@{ ok = $true; data = [ordered]@{ action = "launched"; app = $target; running = [bool]$proc }; verified = [bool]$proc })
     } catch { Fail "no app named '$target' found on this system" $false }
   }
