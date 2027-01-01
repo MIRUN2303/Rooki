@@ -8778,6 +8778,14 @@ body {
   color: rgba(255, 214, 176, 0.82);
 }
 .boot-pop-tile.time .boot-pop-tile-cond { color: rgba(200, 232, 249, 0.85); }
+.boot-pop-tile-day {
+  margin-top: 4px;
+  font-family: var(--font-monexa);
+  font-size: 9px;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  color: rgba(255, 224, 196, 0.88);
+}
 .boot-pop-tile-foot {
   display: flex;
   flex-wrap: wrap;

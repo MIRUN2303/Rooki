@@ -12,6 +12,9 @@ export interface BootGreetingPopupData {
   location: string | null;
   weather: { temp: number; condition: string; high: number; low: number; rain: number } | null;
   time: string;
+  day: string;
+  date: string;
+  pending?: boolean;
 }
 
 function moduleStateLabel(state: string, zh: boolean): string {
@@ -143,6 +146,11 @@ export default function BootGreetingPopup({
                       {data.weather.rain >= 40 && <span className="hot">{zh ? "降雨" : "RAIN"} {Math.round(data.weather.rain)}%</span>}
                     </div>
                   </>
+                ) : data.pending ? (
+                  <>
+                    <div className="boot-pop-tile-main">…</div>
+                    <div className="boot-pop-tile-cond">{zh ? "正在获取天气" : "Fetching weather"}</div>
+                  </>
                 ) : (
                   <>
                     <div className="boot-pop-tile-main">—</div>
@@ -158,8 +166,9 @@ export default function BootGreetingPopup({
                 </div>
                 <div className="boot-pop-tile-main">{data.time.replace(/\s?[AP]M$/i, "")}</div>
                 <div className="boot-pop-tile-cond">{/PM/i.test(data.time) ? "PM" : "AM"}</div>
+                <div className="boot-pop-tile-day">{data.day}</div>
                 <div className="boot-pop-tile-foot">
-                  <span>{data.time}</span>
+                  <span>{data.date}</span>
                 </div>
               </div>
             </div>

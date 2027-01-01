@@ -636,9 +636,7 @@ export default function App() {
         new Promise<null>((res) => setTimeout(() => res(null), Math.max(0, deadline - Date.now()))),
       ]);
       const loc =
-        locSnap?.location && !locSnap.location.approximate && locSnap.location.city
-          ? locSnap.location
-          : null;
+        locSnap?.location && !locSnap.location.approximate ? locSnap.location : null;
       let weather = null as Awaited<ReturnType<typeof getWeather>>;
       if (loc) {
         const remaining = Math.max(0, deadline - Date.now());
@@ -667,31 +665,34 @@ export default function App() {
       } catch {
         /* storage unavailable */
       }
-      const w = weather
-        ? {
-            temp: Math.round(weather.current.temperature),
-            condition: weather.current.condition,
-            rain: weather.forecast[0]?.rainChance || 0,
-            location: formatLocation(loc!),
-            high: Math.round(weather.forecast[0]?.high ?? weather.current.temperature),
-            low: Math.round(weather.forecast[0]?.low ?? weather.current.temperature),
-          }
-        : null;
+      const weatherTile = (data: NonNullable<Awaited<ReturnType<typeof getWeather>>>) => ({
+        temp: Math.round(data.current.temperature),
+        condition: data.current.condition,
+        rain: data.forecast[0]?.rainChance || 0,
+        high: Math.round(data.forecast[0]?.high ?? data.current.temperature),
+        low: Math.round(data.forecast[0]?.low ?? data.current.temperature),
+      });
+      const w = weather ? weatherTile(weather) : null;
+      const spokenLoc = loc && loc.city ? loc : null;
       const line = buildBootAnnouncement({
         now: new Date(),
         master: "Master",
         lang,
         modules,
-        location: loc ? { city: loc.city, region: loc.region, country: loc.country } : null,
+        location: spokenLoc ? { city: spokenLoc.city, region: spokenLoc.region, country: spokenLoc.country } : null,
         weather: w,
         variant,
       });
       const greeting = line.split(/[.!。]/)[0].trim() || line;
-      const popupTime = new Date().toLocaleTimeString(lang === "zh" ? "zh-CN" : "en-US", {
+      const now = new Date();
+      const locale = lang === "zh" ? "zh-CN" : "en-US";
+      const popupTime = now.toLocaleTimeString(locale, {
         hour: "numeric",
         minute: "2-digit",
         hour12: true,
       });
+      const popupDay = now.toLocaleDateString(locale, { weekday: "long" });
+      const popupDate = now.toLocaleDateString(locale, { month: "short", day: "numeric", year: "numeric" });
       setBootPopup({
         line,
         greeting,
@@ -700,7 +701,32 @@ export default function App() {
         location: loc ? formatLocation(loc) : null,
         weather: w,
         time: popupTime,
+        day: popupDay,
+        date: popupDate,
+        pending: !loc || !w,
       });
+      /* the greeting starts on the deadline even if the OS fix or weather
+         arrives later: backfill the popup as soon as the live data lands */
+      if (!loc || !w) {
+        void (async () => {
+          const snap2 = locSnap ?? (await pendingLoc.catch(() => null));
+          const loc2 = snap2?.location && !snap2.location.approximate ? snap2.location : null;
+          if (!loc2) return;
+          const data2 = weather ?? (await getWeather(loc2).catch(() => null));
+          if (cancelled || !data2 || data2.stale) return;
+          const w2 = weatherTile(data2);
+          setBootPopup((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  location: prev.location ?? formatLocation(loc2),
+                  weather: prev.weather ?? w2,
+                  pending: false,
+                }
+              : prev
+          );
+        })();
+      }
       pushMsg({ role: "ai", text: line, accent: STATE_COLORS.completed.accent });
       floatConversation("", line, "completed");
       if (speakOn && "speechSynthesis" in window) {
