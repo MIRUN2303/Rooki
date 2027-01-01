@@ -62,6 +62,9 @@ contextBridge.exposeInMainWorld("rookiDesktop", {
   // Native OS location (Windows WinRT Geolocator via main process)
   getNativeLocation: () => ipcRenderer.invoke("rooki:location:get"),
 
+  // Boot prefetch started during the loading screen (location + address + weather)
+  getBootPrefetch: () => ipcRenderer.invoke("rooki:boot-prefetch"),
+
   // Platform info
   isDesktop: true,
   platform: process.platform,

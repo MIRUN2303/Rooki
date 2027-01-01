@@ -15,7 +15,7 @@ const { spawn } = require("child_process");
 const path = require("path");
 const fs = require("fs");
 const net = require("net");
-const { getNativeLocation } = require("./location-native.cjs");
+const { getNativeLocationCached, getPrefetch } = require("./boot-prefetch.cjs");
 
 // Brand name for window, tray and taskbar.
 app.setName("ROOKI");
@@ -86,7 +86,7 @@ app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
    Windows ("Failed to query location from network service"), so the renderer
    asks the main process for a WinRT Geolocator fix. Logs omit coordinates. */
 ipcMain.handle("rooki:location:get", async () => {
-  const res = await getNativeLocation();
+  const res = await getNativeLocationCached();
   if (res.ok) {
     console.log(
       `[LOCATION] native fix source=${res.positionSource || "unknown"} accuracy=${Math.round(res.accuracy || 0)}m elapsed=${res.elapsedMs}ms`
@@ -98,6 +98,10 @@ ipcMain.handle("rooki:location:get", async () => {
   }
   return res;
 });
+
+/* Location, address and weather fetched during loading.html so the welcome
+   popup already has live values on its first paint. */
+ipcMain.handle("rooki:boot-prefetch", async () => getPrefetch());
 
 app.whenReady().then(() => {
   /* Allow geolocation (native bridge + browser fallback), media and the app's
@@ -122,6 +126,8 @@ app.whenReady().then(() => {
     // boot vite first so the very first load lands on the BootScreen
     startService("vite", "node", [VITE_JS, "--host", "0.0.0.0", "--port", "5173"]).catch(() => {});
   }
+  /* start the location/weather prefetch while the loading screen is up */
+  void getPrefetch();
   createMainWindow();
   createTray();
 

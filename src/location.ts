@@ -700,6 +700,44 @@ export function refreshLocation(opts: RefreshLocationOptions = {}): Promise<Loca
   return p;
 }
 
+/* Seed the shared snapshot from the main-process prefetch that started while
+   the loading screen was still on screen, so the welcome popup paints with
+   live location/address immediately. */
+export function primePrefetchedLocation(
+  pre: NonNullable<BootPrefetchResult["location"]>,
+  address?: BootPrefetchAddress | null
+): LocationSnapshot {
+  const rev = address ?? null;
+  const loc: LocationContext = {
+    name: rev?.name || `${pre.latitude.toFixed(4)}, ${pre.longitude.toFixed(4)}`,
+    city: rev?.city || "",
+    region: rev?.region || "",
+    country: rev?.country || "",
+    locality: rev?.locality || "",
+    district: rev?.district || "",
+    postalCode: rev?.postalCode || "",
+    street: rev?.street || "",
+    latitude: pre.latitude,
+    longitude: pre.longitude,
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    source: pre.approximate ? "ip" : "device",
+    accuracy: typeof pre.accuracy === "number" && Number.isFinite(pre.accuracy) ? Math.round(pre.accuracy) : undefined,
+    updatedAt: Date.now(),
+    approximate: pre.approximate === true,
+    provider: pre.provider || (pre.approximate ? "ip-approx" : "windows-native"),
+  };
+  return commit({
+    status: "active",
+    permission: pre.approximate ? "unknown" : "granted",
+    location: loc,
+    error: null,
+    errorKind: null,
+    updatedAt: Date.now(),
+    provider: loc.provider ?? null,
+    positionSource: pre.positionSource ?? null,
+  });
+}
+
 /* ---- Periodic refresh while the app is visible ---- */
 
 let updateTimer: number | null = null;

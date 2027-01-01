@@ -130,6 +130,7 @@ import {
 import { getWeather } from "./weather";
 import {
   formatLocation,
+  primePrefetchedLocation,
   refreshLocation,
   startLocationUpdates,
   type LocationSnapshot,
@@ -224,6 +225,7 @@ export default function App() {
     parseBootReport(new URLSearchParams(window.location.search).get("boot"))
   );
   const bootLocPromiseRef = useRef<Promise<LocationSnapshot> | null>(null);
+  const bootPrefetchWeatherRef = useRef<BootPrefetchWeather | null>(null);
 
   const LABELS: Record<VoiceState, Bi> = {
     idle: bi("Ready", "就绪"),
@@ -580,11 +582,23 @@ export default function App() {
     /* eslint-disable-next-line react-hooks/exhaustive-deps */
   }, [booted, bootStage]);
 
-  /* start locating immediately while the boot screen is still running; the
-     main app never waits for it, the greeting just uses whatever is ready */
+  /* the main process started location + address + weather while loading.html
+     was on screen; take that prefetch first and only fall back to a fresh
+     renderer detect when it is unavailable */
   useEffect(() => {
     if (!bootLocPromiseRef.current) {
-      bootLocPromiseRef.current = refreshLocation({ allowApprox: false });
+      bootLocPromiseRef.current = (async () => {
+        try {
+          const pre = await window.rookiDesktop?.getBootPrefetch?.();
+          if (pre?.ok && pre.location) {
+            bootPrefetchWeatherRef.current = pre.weather;
+            return primePrefetchedLocation(pre.location, pre.address);
+          }
+        } catch {
+          /* fall through to renderer detection */
+        }
+        return refreshLocation({ allowApprox: true });
+      })();
     }
   }, []);
 
@@ -631,15 +645,24 @@ export default function App() {
     let cancelled = false;
     const run = async () => {
       const deadline = Date.now() + 3500;
-      const pendingLoc = bootLocPromiseRef.current ?? refreshLocation({ allowApprox: false });
+      const pendingLoc = bootLocPromiseRef.current ?? refreshLocation({ allowApprox: true });
       const locSnap = await Promise.race([
         pendingLoc,
         new Promise<null>((res) => setTimeout(() => res(null), Math.max(0, deadline - Date.now()))),
       ]);
-      const loc =
-        locSnap?.location && !locSnap.location.approximate ? locSnap.location : null;
+      const loc = locSnap?.location ?? null;
+      const weatherTile = (data: NonNullable<Awaited<ReturnType<typeof getWeather>>>) => ({
+        temp: Math.round(data.current.temperature),
+        condition: data.current.condition,
+        rain: data.forecast[0]?.rainChance || 0,
+        high: Math.round(data.forecast[0]?.high ?? data.current.temperature),
+        low: Math.round(data.forecast[0]?.low ?? data.current.temperature),
+      });
+      const locDisplay = (l: NonNullable<LocationSnapshot["location"]>) =>
+        l.approximate ? `${formatLocation(l)} (approximate)` : formatLocation(l);
       let weather = null as Awaited<ReturnType<typeof getWeather>>;
-      if (loc) {
+      let w: BootPrefetchWeather | null = loc ? bootPrefetchWeatherRef.current : null;
+      if (loc && !w) {
         const remaining = Math.max(0, deadline - Date.now());
         if (remaining > 150) {
           weather = await Promise.race([
@@ -648,6 +671,7 @@ export default function App() {
           ]);
         }
         if (weather?.stale) weather = null;
+        w = weather ? weatherTile(weather) : null;
       }
       const modules =
         bootReportRef.current && bootReportRef.current.length
@@ -666,15 +690,7 @@ export default function App() {
       } catch {
         /* storage unavailable */
       }
-      const weatherTile = (data: NonNullable<Awaited<ReturnType<typeof getWeather>>>) => ({
-        temp: Math.round(data.current.temperature),
-        condition: data.current.condition,
-        rain: data.forecast[0]?.rainChance || 0,
-        high: Math.round(data.forecast[0]?.high ?? data.current.temperature),
-        low: Math.round(data.forecast[0]?.low ?? data.current.temperature),
-      });
-      const w = weather ? weatherTile(weather) : null;
-      const spokenLoc = loc && loc.city ? loc : null;
+      const spokenLoc = loc && !loc.approximate && loc.city ? loc : null;
       const line = buildBootAnnouncement({
         now: new Date(),
         master: "Master",
@@ -699,7 +715,7 @@ export default function App() {
         greeting,
         lang,
         modules,
-        location: loc ? formatLocation(loc) : null,
+        location: loc ? locDisplay(loc) : null,
         weather: w,
         time: popupTime,
         day: popupDay,
@@ -711,16 +727,19 @@ export default function App() {
       if (!loc || !w) {
         void (async () => {
           const snap2 = locSnap ?? (await pendingLoc.catch(() => null));
-          const loc2 = snap2?.location && !snap2.location.approximate ? snap2.location : null;
+          const loc2 = snap2?.location ?? null;
           if (!loc2) return;
-          const data2 = weather ?? (await getWeather(loc2).catch(() => null));
-          if (cancelled || !data2 || data2.stale) return;
-          const w2 = weatherTile(data2);
+          let w2: BootPrefetchWeather | null = w ?? bootPrefetchWeatherRef.current;
+          if (!w2) {
+            const data2 = weather ?? (await getWeather(loc2).catch(() => null));
+            if (data2 && !data2.stale) w2 = weatherTile(data2);
+          }
+          if (cancelled || !w2) return;
           setBootPopup((prev) =>
             prev
               ? {
                   ...prev,
-                  location: prev.location ?? formatLocation(loc2),
+                  location: prev.location ?? locDisplay(loc2),
                   weather: prev.weather ?? w2,
                   pending: false,
                 }

@@ -997,6 +997,23 @@ assert(
   nom.locality === "Puluvapatti" && nom.district === "Tiruppur" && nom.city === "Tiruppur" && nom.postalCode === "641603" && nom.region === "Tamil Nadu" && nom.latitude === 11.156,
   "nominatim reverse includes locality/district/city/postcode and keeps device coords"
 );
+const primed = loc.primePrefetchedLocation(
+  { latitude: 11.1556, longitude: 77.3602, accuracy: 212, timestamp: nowTs, provider: "windows-native", approximate: false, positionSource: "WiFi" },
+  { city: "Tiruppur", region: "Tamil Nadu", country: "India", locality: "Puluvapatti" }
+);
+assert(
+  primed.status === "active" && primed.location?.city === "Tiruppur" && primed.location?.locality === "Puluvapatti" && primed.location?.approximate === false,
+  "boot prefetch location primes the shared snapshot"
+);
+const primedApprox = loc.primePrefetchedLocation(
+  { latitude: 11.15, longitude: 77.36, accuracy: null, timestamp: nowTs, provider: "ip-approx", approximate: true, positionSource: "IP" },
+  null
+);
+assert(
+  primedApprox.location?.approximate === true && primedApprox.location?.source === "ip",
+  "approximate prefetch stays clearly labelled"
+);
+loc.resetLocationServiceForTests();
 
 const realFetch = globalThis.fetch;
 const geoStub = async (input: any) => {
