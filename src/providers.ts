@@ -37,7 +37,7 @@ export const PROVIDER_INFO: Record<ProviderId, ProviderInfo> = {
     id: "ollama",
     name: "Ollama (local)",
     baseUrl: "http://127.0.0.1:11434/v1",
-    defaultModels: ["qwen3.5:2b-q4_K_M"],
+    defaultModels: ["qwen2.5:3b-instruct-q4_K_M"],
     requiresKey: false,
   },
   groq: {
@@ -190,6 +190,7 @@ async function readErrorBody(r: Response): Promise<ProviderErrorBody | null> {
   if (!text) return null;
   try {
     const j = JSON.parse(text) as { error?: unknown };
+    if (j && typeof j === "object" && typeof j.error === "string") return { message: j.error };
     if (j && typeof j === "object" && j.error && typeof j.error === "object") return j.error as ProviderErrorBody;
     return null;
   } catch {
@@ -395,6 +396,94 @@ async function openAICompatChat(
   return { ok: true, text, usage: { in: u.in, out: u.out, ms: u.ms } };
 }
 
+/* Ollama native /api/chat: its OpenAI-compat endpoint ignores options.num_ctx
+   and stays at the default 4k window, which fails on ROOKI's longer prompts. */
+async function ollamaChat(
+  s: Settings,
+  system: string,
+  user: string,
+  opts: LlmOpts
+): Promise<ChatOutcome> {
+  const id = "ollama";
+  const base = effectiveBaseUrl(s, id).replace(/\/v1$/i, "");
+  const host = new URL(base).host;
+  const model = effectiveModel(s, id);
+  const endpoint = `${base}/api/chat`;
+  const reqSummary = { provider: id, endpoint: `${host}/api/chat` };
+  const t0 = performance.now();
+  const ctrl = new AbortController();
+  const timeoutMs = opts.timeoutMs ?? 90000;
+  const t = setTimeout(() => ctrl.abort(), timeoutMs);
+  const userMsg: { role: string; content: string; images?: string[] } = { role: "user", content: user };
+  if (opts.image) userMsg.images = [opts.image.slice(opts.image.indexOf(",") + 1)];
+  const body: Record<string, unknown> = {
+    model,
+    messages: [{ role: "system", content: system }, userMsg],
+    stream: false,
+    think: false,
+    options: {
+      num_ctx: 8192,
+      num_predict: opts.maxTokens ?? 300,
+      temperature: opts.temperature ?? 0.4,
+    },
+  };
+  if (opts.json) body.format = "json";
+  let r: Response;
+  try {
+    r = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: ctrl.signal,
+    });
+  } catch (e) {
+    clearTimeout(t);
+    const aborted = e instanceof DOMException && e.name === "AbortError";
+    const err: LlmError = {
+      type: aborted ? "timeout_error" : "network_error",
+      provider: id,
+      message: aborted
+        ? `Request timed out after ${timeoutMs}ms`
+        : `Unable to reach ${host} — ${rawErr(e)}`,
+    };
+    trace({ purpose: opts.purpose ?? "chat", ...reqSummary, model, in: estTokens(system + user), out: 0, ms: Math.round(performance.now() - t0), status: aborted ? "timeout" : "network error", error: err.message });
+    return { ok: false, err };
+  }
+  clearTimeout(t);
+  if (!r.ok) {
+    const b = await readErrorBody(r);
+    const err = httpError(r.status, host, id, b);
+    trace({ purpose: opts.purpose ?? "chat", ...reqSummary, model, in: estTokens(system + user), out: 0, ms: Math.round(performance.now() - t0), status: `HTTP ${r.status}`, error: err.message, errorBody: err.providerBody });
+    return { ok: false, err };
+  }
+  let data: unknown;
+  try {
+    data = await r.json();
+  } catch {
+    const err: LlmError = { type: "parse_error", provider: id, message: `Response from ${host} was not JSON` };
+    trace({ purpose: opts.purpose ?? "chat", ...reqSummary, model, in: estTokens(system + user), out: 0, ms: Math.round(performance.now() - t0), status: "HTTP 200", error: err.message });
+    return { ok: false, err };
+  }
+  const d = data as { message?: { content?: unknown }; prompt_eval_count?: number; eval_count?: number };
+  const text = stripThinking(typeof d.message?.content === "string" ? d.message.content : "");
+  if (!text.trim()) {
+    const err: LlmError = { type: "empty_response", provider: id, message: "Model replied without usable content" };
+    trace({ purpose: opts.purpose ?? "chat", ...reqSummary, model, in: estTokens(system + user), out: 0, ms: Math.round(performance.now() - t0), status: "HTTP 200", error: err.message });
+    return { ok: false, err };
+  }
+  const u = {
+    purpose: opts.purpose ?? "chat",
+    ...reqSummary,
+    model,
+    in: d.prompt_eval_count ?? estTokens(system + user),
+    out: d.eval_count ?? estTokens(text),
+    ms: Math.round(performance.now() - t0),
+    status: "HTTP 200",
+  };
+  trace(u);
+  return { ok: true, text: text.trim(), usage: { in: u.in, out: u.out, ms: u.ms } };
+}
+
 /* Gemini native REST — direct, never via a proxy provider */
 async function geminiChat(
   s: Settings,
@@ -508,7 +597,12 @@ async function chatWith(id: ProviderId, s: Settings, system: string, user: strin
       },
     };
   }
-  const out = id === "gemini" ? await geminiChat(s, system, user, opts) : await openAICompatChat(id, s, system, user, opts);
+  const out =
+    id === "gemini"
+      ? await geminiChat(s, system, user, opts)
+      : id === "ollama"
+        ? await ollamaChat(s, system, user, opts)
+        : await openAICompatChat(id, s, system, user, opts);
   if (out.ok) markSuccess(id);
   else if (out.err) markFailure(id, out.err);
   return out;

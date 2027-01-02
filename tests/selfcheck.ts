@@ -204,11 +204,11 @@ store.set(
 );
 const migrated = mem.loadSettings();
 assert(
-  migrated.providers.ollama.model === "qwen3.5:2b-q4_K_M" &&
+  migrated.providers.ollama.model === "qwen2.5:3b-instruct-q4_K_M" &&
     migrated.providers.ollama.baseUrl === "http://127.0.0.1:11434/v1" &&
     !migrated.providers.groq.key &&
     migrated.activeProvider === "ollama",
-  "legacy local groq-slot config migrates to Ollama"
+  "legacy local groq-slot config migrates to Ollama + lightweight model"
 );
 store.set("rooki.settings.v1", JSON.stringify({ ttsVoice: "en_US-ryan-high", audioInputDeviceId: "mic1" }));
 const migratedVoice = mem.loadSettings();

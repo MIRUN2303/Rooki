@@ -145,6 +145,8 @@ function migrate(raw: Partial<Record<string, unknown>>): Settings {
   /* retired model ids -> fall back to the live default */
   if (s.providers.groq.model === "llama-3.3-70b-versatile" || s.providers.groq.model === "qwen/qwen3.6-27b")
     s.providers.groq.model = DEFAULT_SETTINGS.providers.groq.model;
+  if (s.providers.ollama.model === "qwen3.5:2b-q4_K_M")
+    s.providers.ollama.model = PROVIDER_INFO.ollama.defaultModels[0];
 
   const oldKey = typeof raw.llmKey === "string" ? raw.llmKey : "";
   const oldUrl = typeof raw.llmUrl === "string" ? raw.llmUrl : "";
